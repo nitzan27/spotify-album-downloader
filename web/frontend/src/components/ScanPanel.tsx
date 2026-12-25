@@ -10,6 +10,8 @@ import {
 import type { JobStatusResponse, MissingAlbumResult } from '../api'
 import { albumFolderName } from '../downloadFolder'
 import { COUNTRY_CODES } from '../countryCodes'
+import { hiddenKey, loadHidden, saveHidden } from '../hiddenAlbums'
+import type { HiddenAlbum } from '../hiddenAlbums'
 import { readList, saveList } from '../savedList'
 import { JobStatusView } from './JobStatusView'
 import type { TrackedJob } from './DownloadsPanel'
@@ -63,6 +65,22 @@ export function ScanPanel({
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [queuing, setQueuing] = useState(false)
   const [wholeAlbums, setWholeAlbums] = useState(false)
+  const [hidden, setHidden] = useState<HiddenAlbum[]>(loadHidden)
+  const hiddenKeys = new Set(hidden.map(hiddenKey))
+
+  const updateHidden = (albums: HiddenAlbum[]) => {
+    setHidden(albums)
+    saveHidden(albums)
+  }
+
+  const hideAlbum = (index: number, { artist, album }: MissingAlbumResult) => {
+    // Read again first, so an album hidden in another tab isn't lost.
+    updateHidden([...loadHidden(), { artist, album }])
+    setSelected((prev) => new Set([...prev].filter((i) => i !== index)))
+  }
+
+  const unhideAlbum = (album: HiddenAlbum) =>
+    updateHidden(loadHidden().filter((other) => hiddenKey(other) !== hiddenKey(album)))
 
   const wasJustDownloaded = (result: MissingAlbumResult) =>
     downloadedAlbums.has(albumFolderName(result.artist, result.album))
@@ -172,6 +190,7 @@ export function ScanPanel({
   const sortedIndices = results
     ? results
         .map((_, i) => i)
+        .filter((i) => !hiddenKeys.has(hiddenKey(results[i])))
         .sort((a, b) => results[a].artist.localeCompare(results[b].artist) || results[a].album.localeCompare(results[b].album))
     : []
 
@@ -423,6 +442,18 @@ export function ScanPanel({
                               </div>
                               <div className="titles">Missing: {result.missing_titles.join(', ')}</div>
                             </span>
+                            <button
+                              type="button"
+                              className="hide-album"
+                              title="Never show this album again"
+                              aria-label={`Never show ${result.artist} - ${result.album} again`}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                hideAlbum(i, result)
+                              }}
+                            >
+                              Hide
+                            </button>
                           </div>
                         )
                       })}
@@ -461,6 +492,24 @@ export function ScanPanel({
             </>
           )}
         </>
+      )}
+
+      {hidden.length > 0 && (
+        <details className="hidden-albums">
+          <summary>Hidden albums ({hidden.length})</summary>
+          <ul>
+            {hidden.map((album) => (
+              <li key={hiddenKey(album)}>
+                <span>
+                  {album.artist} - {album.album}
+                </span>
+                <button type="button" className="hide-album" onClick={() => unhideAlbum(album)}>
+                  Show again
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   )

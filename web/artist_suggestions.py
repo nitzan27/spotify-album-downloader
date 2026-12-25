@@ -16,7 +16,7 @@ MIN_LIKED_SONGS = 5
 SAVED_ALBUM_WEIGHT = 5
 # A discography takes a call per 10 albums, against a rate limit shared by the
 # whole site, so only the most-liked artists are looked up.
-MAX_ARTISTS = 150
+MAX_ARTISTS = 500
 # Spotify's maximum page size for an artist's albums.
 _PAGE_SIZE = 10
 _VARIOUS_ARTISTS_ID = "0LyfQWJT6nXafLPZqxe9Of"
