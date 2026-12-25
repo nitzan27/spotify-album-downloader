@@ -9,6 +9,7 @@ web/site_access.py.
 """
 
 import asyncio
+import mimetypes
 import os
 from contextlib import asynccontextmanager
 from typing import Optional
@@ -55,6 +56,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(lifespan=lifespan)
 app.middleware("http")(require_site_password)
+# Some Windows registries map .js to text/plain, and browsers refuse to run a
+# module script served that way, which leaves a blank page.
+mimetypes.add_type("text/javascript", ".js")
 app.mount("/assets", StaticFiles(directory=os.path.join(FRONTEND_DIST, "assets")), name="assets")
 
 
