@@ -25,6 +25,7 @@ export default defineConfig({
       '/logout': BACKEND,
       '/me': BACKEND,
       '/scan': BACKEND,
+      '/popular': BACKEND,
       '/jobs': BACKEND,
       '/status': BACKEND,
       '/download': BACKEND,

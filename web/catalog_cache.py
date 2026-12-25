@@ -64,7 +64,39 @@ def _connect() -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS album_matches (
+            artist TEXT NOT NULL,
+            album TEXT NOT NULL,
+            market TEXT NOT NULL,
+            checked_at TEXT NOT NULL,
+            match TEXT NOT NULL,
+            PRIMARY KEY (artist, album, market)
+        )
+        """
+    )
     return conn
+
+
+def get_album_match(artist: str, album: str, market: str) -> Optional[dict]:
+    """Which Spotify album this name was found to be: {} if Spotify doesn't
+    have it, or None if that isn't cached or is too old."""
+    cutoff = (date.today() - timedelta(days=LOCK_STATUS_TTL_DAYS)).isoformat()
+    with closing(_connect()) as conn, conn:
+        row = conn.execute(
+            "SELECT match FROM album_matches WHERE artist = ? AND album = ? AND market = ? AND checked_at >= ?",
+            [artist, album, market, cutoff],
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def set_album_match(artist: str, album: str, market: str, match: dict) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO album_matches (artist, album, market, checked_at, match) VALUES (?, ?, ?, ?, ?)",
+            [artist, album, market, date.today().isoformat(), json.dumps(match)],
+        )
 
 
 def get_artist_albums(artist_id: str, market: str) -> Optional[list[dict]]:

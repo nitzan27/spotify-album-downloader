@@ -22,6 +22,7 @@ from spotipy.oauth2 import SpotifyOauthError
 
 from web import jobs, sessions
 from web.downloader_adapter import process_job, remove_job_files
+from web.popular_albums import process_popular_job
 from web.scan_adapter import process_scan_job, resume_scan_job
 from web.site_access import IS_DEPLOYED, is_https, require_site_password
 from web.spotify_auth import finish_login, get_authenticated_client, start_login
@@ -37,12 +38,16 @@ SESSION_COOKIE_NAME = "sid"
 _background_tasks: list[asyncio.Task] = []
 
 
+def _run_scan_queue_job(job: jobs.Job) -> None:
+    (process_popular_job if job.job_type == "popular" else process_scan_job)(job)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     jobs.set_download_worker(process_job)
     for _ in range(jobs.DOWNLOAD_WORKER_COUNT):
         _background_tasks.append(asyncio.create_task(jobs.download_worker_loop()))
-    jobs.set_scan_worker(process_scan_job)
+    jobs.set_scan_worker(_run_scan_queue_job)
     for _ in range(jobs.SCAN_WORKER_COUNT):
         _background_tasks.append(asyncio.create_task(jobs.scan_worker_loop()))
     _background_tasks.append(asyncio.create_task(jobs.cleanup_loop(remove_job_files)))
@@ -299,14 +304,19 @@ class ScanRequest(BaseModel):
     market: str
 
 
+def _parse_market(payload: ScanRequest) -> str:
+    market = payload.market.strip().upper()
+    if len(market) != 2 or not market.isalpha():
+        raise HTTPException(status_code=400, detail="Market must be a 2-letter country code (e.g. US, IL).")
+    return market
+
+
 @router.post("/scan")
 def start_scan(request: Request, payload: ScanRequest):
     session = _get_session(request)
     if session is None or not session.token_info:
         raise HTTPException(status_code=401, detail="Log in with Spotify first.")
-    market = payload.market.strip().upper()
-    if len(market) != 2 or not market.isalpha():
-        raise HTTPException(status_code=400, detail="Market must be a 2-letter country code (e.g. US, IL).")
+    market = _parse_market(payload)
     # Reuse an already in-flight scan for this session+market rather than
     # queuing a duplicate that would just sit blocked behind it (see
     # find_active_scan's docstring) - a page reload during a slow scan
@@ -315,6 +325,13 @@ def start_scan(request: Request, payload: ScanRequest):
     if existing is not None:
         return {"job_id": existing.id}
     job = jobs.create_scan_job(session.id, market)
+    return {"job_id": job.id}
+
+
+@router.post("/popular")
+def start_popular(payload: ScanRequest):
+    market = _parse_market(payload)
+    job = jobs.find_active_popular(market) or jobs.create_popular_job(market)
     return {"job_id": job.id}
 
 
@@ -395,6 +412,7 @@ def job_status(request: Request, job_id: str):
         "status": job.status,
         "progress": job.progress,
         "error": job.error,
+        "results": job.results,  # a popular job's; None for a download
         "will_auto_retry": will_auto_retry,
         "succeeded_tracks": job.succeeded_tracks,
         "failed_tracks": job.failed_tracks,

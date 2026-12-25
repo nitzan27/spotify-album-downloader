@@ -1,41 +1,40 @@
 import { useEffect, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
-import {
-  getJobStatus,
-  isNetworkError,
-  resumeScan,
-  startScan,
-  submitJobsBatch,
-} from '../api'
-import type { JobStatusResponse, MissingAlbumResult } from '../api'
+import { resumeScan, startPopular, startScan, submitJobsBatch } from '../api'
+import type { MissingAlbumResult } from '../api'
 import { albumFolderName } from '../downloadFolder'
 import { COUNTRY_CODES } from '../countryCodes'
-import { hiddenKey, loadHidden, saveHidden } from '../hiddenAlbums'
-import type { HiddenAlbum } from '../hiddenAlbums'
+import { albumKey, useHiddenAlbums } from '../hiddenAlbums'
 import { readList, saveList } from '../savedList'
+import { useJobStatus } from '../useJobStatus'
+import { AlbumRow } from './AlbumRow'
 import { JobStatusView } from './JobStatusView'
 import type { TrackedJob } from './DownloadsPanel'
 
-const POLL_INTERVAL_MS = 2000
-const MAX_POLL_RETRIES = 5
-const MAX_POLL_RETRY_DELAY_MS = 15000
+type AlbumTab = 'library' | 'artists' | 'popular'
+type Tab = AlbumTab | 'hidden'
 
-// Mirrors ConnectAccount's Avatar component: falls back to a plain
-// initial-letter tile if coverUrl is null (an older cached scan entry, or a
-// genuinely missing Spotify image) or the image 404s.
-function AlbumCover({ coverUrl, artist }: { coverUrl: string | null; artist: string }) {
-  const [imageFailed, setImageFailed] = useState(false)
+const TABS: { id: Tab; title: string; hint: string }[] = [
+  {
+    id: 'library',
+    title: 'Your library',
+    hint: 'Albums in your saved library and playlists with tracks that are blocked in your market.',
+  },
+  {
+    id: 'artists',
+    title: 'More from your artists',
+    hint: "Blocked albums by the artists you like most that aren't in your library.",
+  },
+  {
+    id: 'popular',
+    title: 'Popular',
+    hint: 'Blocked albums that people everywhere listen to most, now and of all time, according to ListenBrainz. Hidden albums and ones in your other lists are left out.',
+  },
+  { id: 'hidden', title: 'Hidden', hint: "Albums you chose to hide. They don't show up in any list." },
+]
 
-  if (coverUrl && !imageFailed) {
-    return <img className="album-cover" src={coverUrl} alt="" onError={() => setImageFailed(true)} />
-  }
-
-  return (
-    <span className="album-cover album-cover-placeholder" aria-hidden="true">
-      {artist.charAt(0).toUpperCase()}
-    </span>
-  )
-}
+const tabOf = (result: MissingAlbumResult): AlbumTab =>
+  result.popular ? 'popular' : result.suggested ? 'artists' : 'library'
 
 interface Props {
   loggedIn: boolean
@@ -45,6 +44,7 @@ interface Props {
   downloadedAlbums: Set<string>
   downloadingAlbums: Set<string>
   canDownload: boolean
+  downloadFolder: FileSystemDirectoryHandle | null
   onBlockedDownload: () => void
 }
 
@@ -56,191 +56,94 @@ export function ScanPanel({
   downloadedAlbums,
   downloadingAlbums,
   canDownload,
+  downloadFolder,
   onBlockedDownload,
 }: Props) {
+  const [tab, setTab] = useState<Tab>('library')
   const [market, setMarket] = useState('IL')
-  const [jobId, setJobId] = useState<string | null>(null)
-  const [status, setStatus] = useState<JobStatusResponse | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [selected, setSelected] = useState<Set<number>>(new Set())
+  const scan = useJobStatus()
+  const popular = useJobStatus()
+  const [scanJobId, setScanJobId] = useState<string | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
   const [queuing, setQueuing] = useState(false)
+  const [queueError, setQueueError] = useState<string | null>(null)
   const [wholeAlbums, setWholeAlbums] = useState(false)
-  const [hidden, setHidden] = useState<HiddenAlbum[]>(loadHidden)
-  const hiddenKeys = new Set(hidden.map(hiddenKey))
+  const { hidden, setHidden, syncError } = useHiddenAlbums(downloadFolder)
+  const hiddenKeys = new Set(hidden.map(albumKey))
 
-  const updateHidden = (albums: HiddenAlbum[]) => {
-    setHidden(albums)
-    saveHidden(albums)
+  // Every list together, each album once: one that is both in the library and
+  // popular stays in the library's list.
+  const albums = new Map<string, MissingAlbumResult>()
+  for (const result of [...(scan.status?.results ?? []), ...(popular.status?.results ?? [])]) {
+    const key = albumKey(result)
+    if (!albums.has(key) && !hiddenKeys.has(key)) albums.set(key, result)
   }
 
-  const hideAlbum = (index: number, { artist, album }: MissingAlbumResult) => {
-    // Read again first, so an album hidden in another tab isn't lost.
-    updateHidden([...loadHidden(), { artist, album }])
-    setSelected((prev) => new Set([...prev].filter((i) => i !== index)))
+  const inTab = (id: AlbumTab) => {
+    const results = [...albums.values()].filter((result) => tabOf(result) === id)
+    // The popular ones arrive most popular first, which is worth keeping.
+    if (id === 'popular') return results
+    return results.sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album))
   }
 
-  const unhideAlbum = (album: HiddenAlbum) =>
-    updateHidden(loadHidden().filter((other) => hiddenKey(other) !== hiddenKey(album)))
+  const stateOf = (result: MissingAlbumResult) => {
+    const folder = albumFolderName(result.artist, result.album)
+    if (downloadingAlbums.has(folder)) return 'downloading'
+    if (downloadedAlbums.has(folder)) return 'downloaded'
+    if (existingAlbumFolders?.has(folder)) return 'already downloaded'
+    return 'available'
+  }
 
-  const wasJustDownloaded = (result: MissingAlbumResult) =>
-    downloadedAlbums.has(albumFolderName(result.artist, result.album))
+  // Worked out on every render, so an album that is hidden, downloaded or no
+  // longer listed drops out of the selection by itself.
+  const selectedAlbums = [...albums.entries()]
+    .filter(([key, result]) => selected.has(key) && stateOf(result) === 'available')
+    .map(([, result]) => result)
 
-  const isAlreadyDownloaded = (result: MissingAlbumResult) =>
-    (existingAlbumFolders?.has(albumFolderName(result.artist, result.album)) ?? false) ||
-    wasJustDownloaded(result)
+  const select = (results: MissingAlbumResult[]) =>
+    setSelected((prev) => new Set([...prev, ...results.filter((r) => stateOf(r) === 'available').map(albumKey)]))
 
-  const isDownloading = (result: MissingAlbumResult) =>
-    downloadingAlbums.has(albumFolderName(result.artist, result.album))
+  const deselect = (results: MissingAlbumResult[]) => {
+    const keys = new Set(results.map(albumKey))
+    setSelected((prev) => new Set([...prev].filter((key) => !keys.has(key))))
+  }
 
+  // Without this, an album that failed to download would come back selected.
   useEffect(() => {
-    if (!jobId) return
-    let cancelled = false
-    let timer: number | undefined
+    setSelected((prev) => new Set([...prev].filter((key) => !albums.has(key) || stateOf(albums.get(key)!) === 'available')))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existingAlbumFolders, downloadedAlbums, downloadingAlbums])
 
-    const poll = async (retriesLeft = MAX_POLL_RETRIES) => {
-      try {
-        const result = await getJobStatus(jobId)
-        if (cancelled) return
-        setStatus(result)
-        const stillInFlight =
-          result.status === 'queued' ||
-          result.status === 'running' ||
-          (result.status === 'rate_limited' && result.will_auto_retry)
-        if (stillInFlight) {
-          timer = window.setTimeout(() => poll(MAX_POLL_RETRIES), POLL_INTERVAL_MS)
-        }
-      } catch (err) {
-        if (cancelled) return
-        // A raw network blip (DNS drop, dev server restart) shouldn't throw
-        // away a long scan's progress - retry with backoff before surfacing
-        // an error, same reasoning as DownloadsPanel's job polling.
-        if (isNetworkError(err) && retriesLeft > 0) {
-          const attempt = MAX_POLL_RETRIES - retriesLeft
-          const delay = Math.min(POLL_INTERVAL_MS * 2 ** attempt, MAX_POLL_RETRY_DELAY_MS)
-          timer = window.setTimeout(() => poll(retriesLeft - 1), delay)
-          return
-        }
-        setError((err as Error).message)
-      }
-    }
-    poll()
-
-    return () => {
-      cancelled = true
-      if (timer) window.clearTimeout(timer)
-    }
-  }, [jobId])
-
-  const handleStart = async (event: FormEvent) => {
-    event.preventDefault()
-    setError(null)
-    setStatus(null)
-    setSelected(new Set())
-    try {
-      const { job_id } = await startScan({ market: market.trim() })
-      setJobId(job_id)
-    } catch (err) {
-      setError((err as Error).message)
-    }
-  }
+  const followScan = (request: () => Promise<{ job_id: string }>) =>
+    scan.start(async () => {
+      const job = await request()
+      setScanJobId(job.job_id)
+      return job
+    })
 
   const handleOpenList = async (event: ChangeEvent<HTMLInputElement>) => {
     const input = event.target
     const file = input.files?.[0]
     if (!file) return
-    setError(null)
     try {
-      const albums = await readList(file)
-      setJobId(null)
+      const results = await readList(file)
       setSelected(new Set())
-      setStatus({ status: 'done', progress: `Opened "${file.name}".`, error: null, results: albums })
+      scan.show({ status: 'done', progress: `Opened "${file.name}".`, error: null, results })
+      setTab(tabOf(results[0]))
     } catch (err) {
-      setError((err as Error).message)
+      scan.setError((err as Error).message)
     }
     input.value = '' // so choosing the same file again still fires
   }
-
-  const handleResume = async () => {
-    if (!jobId) return
-    try {
-      const { job_id } = await resumeScan(jobId)
-      setJobId(job_id)
-      setStatus(null)
-    } catch (err) {
-      setError((err as Error).message)
-    }
-  }
-
-  const toggle = (index: number) => {
-    setSelected((prev) => {
-      const next = new Set(prev)
-      if (next.has(index)) next.delete(index)
-      else next.add(index)
-      return next
-    })
-  }
-
-  const results: MissingAlbumResult[] | null = status?.results ?? null
-
-  // Alphabetical (artist, then album as a tiebreaker) rather than whatever
-  // order the scan happened to discover albums in. Sorts a list of original
-  // indices rather than `results` itself, since `selected` is a Set of
-  // indices into `results` - re-sorting `results` in place would silently
-  // scramble which album a given index actually refers to.
-  const sortedIndices = results
-    ? results
-        .map((_, i) => i)
-        .filter((i) => !hiddenKeys.has(hiddenKey(results[i])))
-        .sort((a, b) => results[a].artist.localeCompare(results[b].artist) || results[a].album.localeCompare(results[b].album))
-    : []
-
-  const sections = [
-    {
-      title: 'In your library, with missing tracks',
-      hint: null,
-      indices: sortedIndices.filter((i) => !results?.[i].suggested),
-    },
-    {
-      title: 'More from artists you like',
-      hint: "Albums blocked in your market that aren't in your library.",
-      indices: sortedIndices.filter((i) => results?.[i].suggested),
-    },
-  ]
-
-  // If a download folder is (re-)chosen, an album finishes downloading, or an
-  // album starts downloading (e.g. queued from a previous scan), drop any
-  // now-unselectable albums from the selection.
-  useEffect(() => {
-    if (!results) return
-    setSelected((prev) => {
-      const next = new Set(prev)
-      for (const i of prev) {
-        if (isAlreadyDownloaded(results[i]) || isDownloading(results[i])) next.delete(i)
-      }
-      return next
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [existingAlbumFolders, downloadedAlbums, downloadingAlbums, results])
-
-  const selectAll = (indices: number[]) => {
-    if (!results) return
-    const available = indices.filter((i) => !isAlreadyDownloaded(results[i]) && !isDownloading(results[i]))
-    setSelected((prev) => new Set([...prev, ...available]))
-  }
-
-  const clearSelection = (indices: number[]) =>
-    setSelected((prev) => new Set([...prev].filter((i) => !indices.includes(i))))
 
   const handleDownloadSelected = async () => {
     if (!canDownload) {
       onBlockedDownload()
       return
     }
-    if (!results) return
-    const selectedAlbums = results.filter((_: MissingAlbumResult, i: number) => selected.has(i))
     if (selectedAlbums.length === 0) return
     setQueuing(true)
-    setError(null)
+    setQueueError(null)
     try {
       const { job_ids } = await submitJobsBatch({
         albums: selectedAlbums.map((r) => ({
@@ -263,253 +166,225 @@ export function ScanPanel({
       )
       setSelected(new Set())
     } catch (err) {
-      setError((err as Error).message)
+      setQueueError((err as Error).message)
     } finally {
       setQueuing(false)
     }
   }
 
+  const marketForm = (buttonLabel: string, onStart: () => void) => (
+    <form
+      onSubmit={(event: FormEvent) => {
+        event.preventDefault()
+        onStart()
+      }}
+    >
+      <label htmlFor="market">Market</label>
+      <select id="market" value={market} onChange={(event) => setMarket(event.target.value)} required>
+        {COUNTRY_CODES.map(({ code, name }) => (
+          <option key={code} value={code}>
+            {code} - {name}
+          </option>
+        ))}
+      </select>
+      <button type="submit">{buttonLabel}</button>
+    </form>
+  )
+
+  const albumList = (id: AlbumTab) => {
+    const results = inTab(id)
+    if (results.length === 0) return <p className="muted">Nothing to show here.</p>
+    return (
+      <>
+        <div className="row">
+          <span className="result-count">{results.length} album(s)</span>
+          <span>
+            <button type="button" className="secondary-inverted" onClick={() => select(results)}>
+              Select all
+            </button>{' '}
+            <button type="button" className="secondary-inverted" onClick={() => deselect(results)}>
+              Clear
+            </button>
+          </span>
+        </div>
+        <div className="result-list">
+          {results.map((result) => (
+            <AlbumRow
+              key={albumKey(result)}
+              result={result}
+              state={stateOf(result)}
+              selected={selected.has(albumKey(result))}
+              onToggle={() => (selected.has(albumKey(result)) ? deselect([result]) : select([result]))}
+              onHide={() => {
+                deselect([result])
+                setHidden(result, true)
+              }}
+            />
+          ))}
+        </div>
+      </>
+    )
+  }
+
+  const jobProgress = ({ status, error }: typeof scan) => (
+    <>
+      {error && (
+        <div className="status error">
+          <div className="status-text">{error}</div>
+        </div>
+      )}
+      {status && status.status !== 'done' && (
+        <JobStatusView status={status.status} progress={status.progress} error={status.error} />
+      )}
+      {status?.status === 'done' && <p className="muted">{status.progress}</p>}
+    </>
+  )
+
+  const scanControls = (
+    <>
+      {jobProgress(scan)}
+      {scan.status?.status === 'rate_limited' && scanJobId && (
+        <>
+          <p className="muted">
+            Spotify's rate limit was hit partway through - your progress was saved.
+            {scan.status.will_auto_retry && ' Retrying automatically...'}
+          </p>
+          <button type="button" onClick={() => followScan(() => resumeScan(scanJobId))}>
+            Resume scan
+          </button>
+        </>
+      )}
+      {!scan.inFlight && !scan.status?.results && (
+        <>
+          {loggedIn ? (
+            marketForm('Scan my library', () => followScan(() => startScan({ market })))
+          ) : (
+            <p className="muted">Connect Spotify to scan, or open a list you saved from an earlier scan.</p>
+          )}
+        </>
+      )}
+    </>
+  )
+
+  const popularControls = (
+    <>
+      {jobProgress(popular)}
+      {!popular.inFlight &&
+        !popular.status?.results &&
+        marketForm('Find popular albums', () => popular.start(() => startPopular({ market })))}
+    </>
+  )
+
+  const countOf = (id: Tab) => {
+    if (id === 'hidden') return hidden.length
+    const loaded = id === 'popular' ? scan.status?.results || popular.status?.results : scan.status?.results
+    return loaded ? inTab(id).length : null
+  }
+
+  const listLoaded = tab === 'popular' ? popular.status?.results || inTab('popular').length > 0 : scan.status?.results
+
   // Only stretch to match the sidebar's height (see styles.css) once there
   // are results to fill that space with - an empty/pre-scan card staying
   // small looks intentional, whereas stretching it before there's anything
   // to show would just be dead space.
-  const scanning = jobId !== null && !error && (!status || !['done', 'error'].includes(status.status))
-  const hasResults = results !== null && results.length > 0
-
   return (
-    <div className={`card${hasResults ? ' card-filled' : ''}`}>
-      <h2>Scan for region-locked tracks</h2>
-      <p className="muted">
-        Finds albums in your saved library and playlists with tracks unavailable in your market that you don't have
-        downloaded yet, plus blocked albums by the artists you like most.
-      </p>
+    <div className={`card${albums.size > 0 ? ' card-filled' : ''}`}>
+      <h2>Blocked albums</h2>
+      <div className="tabs" role="tablist">
+        {TABS.map(({ id, title }) => {
+          const count = countOf(id)
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              id={`tab-${id}`}
+              aria-selected={tab === id}
+              aria-controls="tab-content"
+              onClick={() => setTab(id)}
+            >
+              {title}
+              {count !== null && ` (${count})`}
+            </button>
+          )
+        })}
+      </div>
 
-      {!loggedIn && <p className="muted">Connect Spotify to scan, or open a list you saved from an earlier scan.</p>}
+      <div className="tab-content" role="tabpanel" id="tab-content" aria-labelledby={`tab-${tab}`}>
+        <p className="muted">{TABS.find(({ id }) => id === tab)?.hint}</p>
+        {tab === 'hidden' ? (
+          <>
+            {syncError && (
+              <div className="status error">
+                <div className="status-text">{syncError}</div>
+              </div>
+            )}
+            {hidden.length === 0 && <p className="muted">Nothing is hidden.</p>}
+            <ul className="hidden-albums">
+              {hidden.map((album) => (
+                <li key={albumKey(album)}>
+                  <span>
+                    {album.artist} - {album.album}
+                  </span>
+                  <button type="button" className="hide-album" onClick={() => setHidden(album, false)}>
+                    Show again
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <>
+            {tab === 'popular' ? popularControls : scanControls}
+            {listLoaded && albumList(tab)}
+          </>
+        )}
+      </div>
 
-      {!jobId && loggedIn && (
-        <form onSubmit={handleStart}>
-          <label htmlFor="market">Market</label>
-          <select id="market" value={market} onChange={(event) => setMarket(event.target.value)} required>
-            {COUNTRY_CODES.map(({ code, name }) => (
-              <option key={code} value={code}>
-                {code} - {name}
-              </option>
-            ))}
-          </select>
-          <button type="submit">Scan my library</button>
-        </form>
-      )}
-
-      {!scanning && (
+      {!scan.inFlight && tab !== 'hidden' && (
         <label className="open-list">
           Open a saved list
           <input type="file" accept=".json,application/json" onChange={handleOpenList} />
         </label>
       )}
 
-      {error && (
-        <div className="status error" style={{ marginTop: '0.75rem' }}>
-          <div className="status-text">{error}</div>
-        </div>
-      )}
-
-      {status && (status.status === 'queued' || status.status === 'running') && (
-        <div style={{ marginTop: '1rem' }}>
-          <JobStatusView status={status.status} progress={status.progress} error={status.error} />
-        </div>
-      )}
-
-      {status?.status === 'rate_limited' && (
-        <div style={{ marginTop: '1rem' }}>
-          <JobStatusView status={status.status} progress={status.progress} error={status.error} />
-          <p className="muted" style={{ marginTop: '0.5rem' }}>
-            Spotify's rate limit was hit partway through - your progress was saved.
-            {status.will_auto_retry && ' Retrying automatically...'}
-          </p>
-          <button type="button" onClick={handleResume} style={{ marginTop: '0.5rem' }}>
-            Resume scan
-          </button>
-        </div>
-      )}
-
-      {status?.status === 'error' && (
-        <div style={{ marginTop: '1rem' }}>
-          <JobStatusView status={status.status} progress={status.progress} error={status.error} />
-        </div>
-      )}
-
-      {status?.status === 'done' && results && (
+      {albums.size > 0 && tab !== 'hidden' && (
         <>
-          <p className="muted" style={{ marginTop: '1rem' }}>
-            {status.progress}
-          </p>
-          {results.length === 0 ? (
-            <p className="muted" style={{ marginTop: '1rem' }}>
-              Nothing found - every region-locked track already has a home.
+          <label className="whole-albums">
+            <input type="checkbox" checked={wholeAlbums} onChange={(event) => setWholeAlbums(event.target.checked)} />
+            Download whole albums, not just the missing tracks
+          </label>
+          {queueError && (
+            <div className="status error">
+              <div className="status-text">{queueError}</div>
+            </div>
+          )}
+          <button
+            type="button"
+            className={!canDownload ? 'button-disabled-look' : undefined}
+            // When a folder isn't chosen yet, stay clickable regardless
+            // of selection so the popup always fires - the "nothing
+            // selected" disable only applies once a folder is set and
+            // that's the only remaining reason to block the click.
+            disabled={queuing || (canDownload && selectedAlbums.length === 0)}
+            onClick={handleDownloadSelected}
+          >
+            {queuing ? 'Queuing...' : `Download selected (${selectedAlbums.length})`}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={selectedAlbums.length === 0}
+            onClick={() => saveList(selectedAlbums)}
+          >
+            Save selected as a list ({selectedAlbums.length})
+          </button>
+          {hosted && (
+            <p className="muted">
+              To download on your own computer, save a list here and open it in the version you run there.
             </p>
-          ) : (
-            <>
-              {sections
-                .filter(({ indices }) => indices.length > 0)
-                .map(({ title, hint, indices }) => (
-                  <section key={title}>
-                    <div className="row" style={{ marginTop: '1rem' }}>
-                      <span className="result-count">
-                        {title} ({indices.length})
-                      </span>
-                      <span>
-                        <button type="button" className="secondary-inverted" onClick={() => selectAll(indices)}>
-                          Select all
-                        </button>{' '}
-                        <button type="button" className="secondary-inverted" onClick={() => clearSelection(indices)}>
-                          Clear
-                        </button>
-                      </span>
-                    </div>
-                    {hint && <p className="muted">{hint}</p>}
-                    <div className="result-list">
-                      {indices.map((i: number) => {
-                        const result = results[i]
-                        const already = isAlreadyDownloaded(result)
-                        const downloading = isDownloading(result)
-                        const locked = already || downloading
-                        return (
-                          <div
-                            key={`${result.artist}-${result.album}-${i}`}
-                            className={`result-item${locked ? ' already-downloaded' : ''}`}
-                            onClick={() => {
-                              if (!locked) toggle(i)
-                            }}
-                          >
-                            {downloading ? (
-                              <span className="result-check" role="img" aria-label="Downloading">
-                                <span className="spinner" />
-                              </span>
-                            ) : already ? (
-                              <span className="result-check" role="img" aria-label="Already downloaded">
-                                <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                  <circle cx="8" cy="8" r="8" fill="#1DB954" />
-                                  <path
-                                    d="M4.5 8.3L6.8 10.6L11.5 5.6"
-                                    stroke="#000000"
-                                    strokeWidth="1.6"
-                                    strokeLinecap="round"
-                                    strokeLinejoin="round"
-                                  />
-                                </svg>
-                              </span>
-                            ) : (
-                              <span
-                                className={`result-check album-toggle${selected.has(i) ? ' checked' : ''}`}
-                                role="checkbox"
-                                aria-checked={selected.has(i)}
-                                tabIndex={0}
-                                onKeyDown={(event) => {
-                                  if (event.key === ' ' || event.key === 'Enter') {
-                                    event.preventDefault()
-                                    toggle(i)
-                                  }
-                                }}
-                              >
-                                {selected.has(i) ? (
-                                  <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                    <circle cx="8" cy="8" r="8" fill="#1DB954" />
-                                    <path
-                                      d="M4.5 8.3L6.8 10.6L11.5 5.6"
-                                      stroke="#000000"
-                                      strokeWidth="1.6"
-                                      strokeLinecap="round"
-                                      strokeLinejoin="round"
-                                    />
-                                  </svg>
-                                ) : (
-                                  <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                                    <circle cx="8" cy="8" r="7.25" stroke="#B3B3B3" strokeWidth="1.5" />
-                                    <path d="M8 4.75V11.25" stroke="#B3B3B3" strokeWidth="1.5" strokeLinecap="round" />
-                                    <path d="M4.75 8H11.25" stroke="#B3B3B3" strokeWidth="1.5" strokeLinecap="round" />
-                                  </svg>
-                                )}
-                              </span>
-                            )}
-                            <AlbumCover coverUrl={result.cover_url} artist={result.artist} />
-                            <span className="result-text">
-                              <div className="result-title">
-                                {result.artist} - {result.album}
-                                {downloading && <span className="muted"> (downloading...)</span>}
-                                {!downloading && already && (
-                                  <span className="muted"> ({wasJustDownloaded(result) ? 'downloaded' : 'already downloaded'})</span>
-                                )}
-                              </div>
-                              <div className="titles">Missing: {result.missing_titles.join(', ')}</div>
-                            </span>
-                            <button
-                              type="button"
-                              className="hide-album"
-                              title="Never show this album again"
-                              aria-label={`Never show ${result.artist} - ${result.album} again`}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                hideAlbum(i, result)
-                              }}
-                            >
-                              Hide
-                            </button>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  </section>
-                ))}
-              <label className="whole-albums">
-                <input type="checkbox" checked={wholeAlbums} onChange={(event) => setWholeAlbums(event.target.checked)} />
-                Download whole albums, not just the missing tracks
-              </label>
-              <button
-                type="button"
-                className={!canDownload ? 'button-disabled-look' : undefined}
-                // When a folder isn't chosen yet, stay clickable regardless
-                // of selection so the popup always fires - the "nothing
-                // selected" disable only applies once a folder is set and
-                // that's the only remaining reason to block the click.
-                disabled={queuing || (canDownload && selected.size === 0)}
-                onClick={handleDownloadSelected}
-              >
-                {queuing ? 'Queuing...' : `Download selected (${selected.size})`}
-              </button>
-              <button
-                type="button"
-                className="secondary"
-                disabled={selected.size === 0}
-                onClick={() => saveList(results.filter((_, i) => selected.has(i)))}
-              >
-                Save selected as a list ({selected.size})
-              </button>
-              {hosted && (
-                <p className="muted">
-                  To download on your own computer, save a list here and open it in the version you run there.
-                </p>
-              )}
-            </>
           )}
         </>
-      )}
-
-      {hidden.length > 0 && (
-        <details className="hidden-albums">
-          <summary>Hidden albums ({hidden.length})</summary>
-          <ul>
-            {hidden.map((album) => (
-              <li key={hiddenKey(album)}>
-                <span>
-                  {album.artist} - {album.album}
-                </span>
-                <button type="button" className="hide-album" onClick={() => unhideAlbum(album)}>
-                  Show again
-                </button>
-              </li>
-            ))}
-          </ul>
-        </details>
       )}
     </div>
   )

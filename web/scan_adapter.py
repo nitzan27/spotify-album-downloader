@@ -56,7 +56,7 @@ from web.jobs import Job, create_scan_job
 from web.sessions import Session, get_session
 from web.spotify_auth import get_authenticated_client
 
-_SPOTIFY_FAILURES = (SpotifyException, SpotifyOauthError, requests.RequestException)
+SPOTIFY_FAILURES = (SpotifyException, SpotifyOauthError, requests.RequestException)
 
 WEB_CACHE_DIR = os.path.join(os.path.dirname(__file__), ".web_scan_cache")
 
@@ -94,7 +94,7 @@ def _wrap_call_counter(sp, counter: dict | None = None) -> dict:
     return counter
 
 
-def _build_sync_queue(cache: dict, locked_tracks_by_album: dict, album_ids) -> list[dict]:
+def build_sync_queue(cache: dict, locked_tracks_by_album: dict, album_ids) -> list[dict]:
     """Like sync_missing._build_sync_queue, minus the local-file check - the
     server can't see any friend's local library, so every locked track found
     is surfaced and the friend decides what they already have.
@@ -131,7 +131,7 @@ def _build_sync_queue(cache: dict, locked_tracks_by_album: dict, album_ids) -> l
     return list(by_key.values())
 
 
-def _check_batch(sp, album_ids: list[str], market: str, full_market: str | None = None) -> dict:
+def check_batch(sp, album_ids: list[str], market: str, full_market: str | None = None) -> dict:
     """Look up which tracks of up to ALBUMS_BATCH_SIZE albums are locked in
     `market`, and remember the answer in the shared catalog cache."""
     locked_by_album = _locked_keys_for_batch(sp, album_ids, market, full_market)
@@ -179,7 +179,7 @@ def _suggest_albums(cache: dict, library_ids, job: Job, call_counter: dict) -> t
                 catalog_cache.set_artist_albums(artist_id, catalog_market, discography)
                 time.sleep(REQUEST_PAUSE_SECONDS)
             albums.update((album["id"], album) for album in discography)
-    except _SPOTIFY_FAILURES as exc:
+    except SPOTIFY_FAILURES as exc:
         print(f"[scan_adapter] artist album lookup stopped early: {exc}", flush=True)
         complete = False
 
@@ -188,10 +188,10 @@ def _suggest_albums(cache: dict, library_ids, job: Job, call_counter: dict) -> t
     pending = [album_id for album_id in albums if album_id not in locked] if complete else []
     try:
         for batch_ids in _chunked(pending, ALBUMS_BATCH_SIZE):
-            locked.update(_check_batch(sp, batch_ids, job.market, catalog_market))
+            locked.update(check_batch(sp, batch_ids, job.market, catalog_market))
             job.progress = f"Checking other albums by your artists ({len(locked)}/{len(albums)})..."
             time.sleep(REQUEST_PAUSE_SECONDS)
-    except _SPOTIFY_FAILURES as exc:
+    except SPOTIFY_FAILURES as exc:
         print(f"[scan_adapter] artist album check stopped early: {exc}", flush=True)
         complete = False
 
@@ -199,7 +199,7 @@ def _suggest_albums(cache: dict, library_ids, job: Job, call_counter: dict) -> t
         album_id for album_id, album in albums.items()
         if artist_suggestions.is_blocked(album, locked.get(album_id) or [])
     ]
-    queue = _build_sync_queue({"albums_meta": albums}, locked, blocked)
+    queue = build_sync_queue({"albums_meta": albums}, locked, blocked)
     return [{**entry, "suggested": True} for entry in queue], complete
 
 
@@ -275,7 +275,7 @@ def process_scan_job(job: Job) -> None:
 
         try:
             for batch_ids in _chunked(pending_ids, ALBUMS_BATCH_SIZE):
-                locked_tracks_by_album.update(_check_batch(sp, batch_ids, job.market))
+                locked_tracks_by_album.update(check_batch(sp, batch_ids, job.market))
                 checked += len(batch_ids)
                 meta = cache["albums_meta"].get(batch_ids[-1], {"artist": "Unknown", "album": "Unknown"})
                 job.progress = f"Checking {checked}/{total}: {meta['artist']} - {meta['album']}"
@@ -287,7 +287,7 @@ def process_scan_job(job: Job) -> None:
             _mark_rate_limited(job, exc, "checking albums", cache, cache_path)
             return
 
-        job.results = _build_sync_queue(cache, locked_tracks_by_album, all_album_ids)
+        job.results = build_sync_queue(cache, locked_tracks_by_album, all_album_ids)
         # The playlist count is there so a scan that missed them can be noticed.
         summary = (
             f"{total} album(s) checked, including {len(cache['playlists'])} playlist(s): "

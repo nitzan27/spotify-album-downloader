@@ -34,6 +34,8 @@ Register both redirect URIs in the Spotify dashboard. The first is for `sync_mis
 
 To download what a scan on a hosted copy found, use **Save selected as a list** there and **Open a saved list** in your own copy. No second scan or Spotify login is needed.
 
+Results are in tabs: your library, more from your artists, and popular albums that are blocked in your country. **Hide** removes an album from all of them for good. The list is kept in `hidden-albums.json` in your download folder, so choose the same folder in the hosted copy and your own, and undo it in the **Hidden** tab.
+
 **On the command line:**
 
 ```
