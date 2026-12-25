@@ -428,6 +428,7 @@ class AlbumDownloadError(Exception):
 
     def __init__(self, artist: str, album: str, failed_tracks: list[dict]):
         total = len(failed_tracks)
+        self.failed_tracks = failed_tracks
         message = f"Could not download any tracks for '{album}' by '{artist}' (0/{total} succeeded)."
         self.cookies_stale = _cookies_stale(failed_tracks)
         if self.cookies_stale:

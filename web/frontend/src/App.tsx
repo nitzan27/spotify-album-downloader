@@ -35,6 +35,7 @@ function loadPersistedJobs(): TrackedJob[] {
 
 function App() {
   const [me, setMe] = useState<MeResponse | null>(null)
+  const [hosted, setHosted] = useState(false)
   const [jobs, setJobs] = useState<TrackedJob[]>(loadPersistedJobs)
   // Null until a folder is chosen (File System Access API, Chromium-only) -
   // every consumer treats null as "no duplicate-skipping/save-to-folder
@@ -58,7 +59,10 @@ function App() {
 
   useEffect(() => {
     getMe()
-      .then(setMe)
+      .then((response) => {
+        setMe(response)
+        setHosted(response.hosted ?? false)
+      })
       .catch(() => setMe({ logged_in: false, display_name: null, avatar_url: null }))
   }, [])
 
@@ -159,14 +163,17 @@ function App() {
             onJobCreated={addJob}
             existingAlbumFolders={existingAlbumFolders}
             canDownload={canDownload}
+            hosted={hosted}
             onShowToast={setToastMessage}
           />
         </div>
       </div>
 
       <div className="layout-main">
-        {me?.logged_in && (
+        {me && (
           <ScanPanel
+            loggedIn={me.logged_in}
+            hosted={hosted}
             onJobsCreated={addJobs}
             existingAlbumFolders={existingAlbumFolders}
             downloadedAlbums={downloadedAlbums}

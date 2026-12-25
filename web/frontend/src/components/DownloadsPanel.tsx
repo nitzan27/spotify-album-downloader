@@ -26,6 +26,16 @@ const POLL_INTERVAL_MS = 2000
 const MAX_POLL_RETRIES = 5
 const MAX_POLL_RETRY_DELAY_MS = 15000
 
+// The server's reason is one long line naming every source it tried. Split it
+// per source and drop the parts that only repeat the song or name internal ids.
+function readableReasons(reason: string): string[] {
+  return reason
+    .replace(/^Failed to download '.*?': (?=Could not find )/, '')
+    .replace(/^Could not find '.*?' on any source - /, '')
+    .split(/; (?=(?:SoundCloud|Mail\.ru Music): )/)
+    .map((part) => part.replace(/ERROR: \[[^\]]+\] (?:[^\s:]+: )?/, '').replace(/ \(caused by .*$/, ''))
+}
+
 function TrackedJobRow({
   job,
   downloadDirHandle,
@@ -43,6 +53,7 @@ function TrackedJobRow({
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
   const [showSources, setShowSources] = useState(false)
+  const [showReasons, setShowReasons] = useState(false)
 
   // Each row polls itself, keyed only on job.id - appending a new job to the
   // parent's list never disturbs already-running pollers for earlier jobs.
@@ -122,6 +133,8 @@ function TrackedJobRow({
 
   const hasSourceInfo = status?.status === 'done' && !!status.succeeded_tracks && status.succeeded_tracks.length > 0
 
+  const failedTracks = (!isInFlight && status?.failed_tracks) || []
+
   return (
     <div className="job-block">
       <div className="job-row">
@@ -197,6 +210,16 @@ function TrackedJobRow({
             )}
           </>
         )}
+        {failedTracks.length > 0 && (
+          <button
+            type="button"
+            className="secondary"
+            aria-expanded={showReasons}
+            onClick={() => setShowReasons((v) => !v)}
+          >
+            {showReasons ? 'Hide reasons' : 'Why?'}
+          </button>
+        )}
         {hasSourceInfo && (
           <button
             type="button"
@@ -209,6 +232,20 @@ function TrackedJobRow({
           </button>
         )}
       </div>
+      {showReasons && failedTracks.length > 0 && (
+        <ul className="job-sources-panel job-reasons-panel">
+          {failedTracks.map((t, i) => (
+            <li key={i}>
+              <span className="job-sources-title">{t.title}</span>
+              {readableReasons(t.reason).map((line) => (
+                <span key={line} className="muted">
+                  {line}
+                </span>
+              ))}
+            </li>
+          ))}
+        </ul>
+      )}
       {showSources && hasSourceInfo && (
         <ul className="job-sources-panel">
           {status!.succeeded_tracks!.map((t) => (

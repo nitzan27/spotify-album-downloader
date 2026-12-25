@@ -32,6 +32,8 @@ Register both redirect URIs in the Spotify dashboard. The first is for `sync_mis
 
 **In the browser (Windows):** double-click `start-local.bat`. It also needs [Node.js](https://nodejs.org/), and opens the app at `http://127.0.0.1:8000`.
 
+To download what a scan on a hosted copy found, use **Save selected as a list** there and **Open a saved list** in your own copy. No second scan or Spotify login is needed.
+
 **On the command line:**
 
 ```

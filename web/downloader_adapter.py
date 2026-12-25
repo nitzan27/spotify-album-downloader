@@ -10,7 +10,7 @@ import os
 import shutil
 import tempfile
 
-from album_downloader import download_album, SpotifyRateLimitError
+from album_downloader import AlbumDownloadError, download_album, SpotifyRateLimitError
 from web.jobs import Job
 
 TEMP_ROOT = os.path.join(tempfile.gettempdir(), "spotify_album_downloader_jobs")
@@ -49,10 +49,9 @@ def process_job(job: Job) -> None:
     scan job already does, rather than failing the whole download permanently
     on what's usually a transient, minutes-long condition.
 
-    AlbumDownloadError (every track failed on every source) is deliberately
-    NOT caught here - it propagates up to web/jobs.py's worker loop, whose
-    existing generic `except Exception` already does the right thing
-    (job.status = "error", job.error = str(exc)) with no extra code needed.
+    AlbumDownloadError (every track failed on every source) only has its
+    per-track reasons copied onto the job, so the friend can see why, and is
+    then re-raised for web/jobs.py's worker loop to mark the job failed.
     """
     job_dir = _job_dir(job)
     os.makedirs(job_dir, exist_ok=True)
@@ -71,6 +70,10 @@ def process_job(job: Job) -> None:
         job.progress = str(exc)
         job.status = "rate_limited"
         return
+    except AlbumDownloadError as exc:
+        job.failed_tracks = exc.failed_tracks
+        job.total_tracks = len(exc.failed_tracks)
+        raise
 
     zip_base = result.dest_folder  # shutil.make_archive appends ".zip" itself
     zip_path = shutil.make_archive(zip_base, "zip", root_dir=result.dest_folder)
