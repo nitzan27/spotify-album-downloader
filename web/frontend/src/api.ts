@@ -41,6 +41,8 @@ export interface MissingAlbumResult {
   // entries aren't retroactively backfilled - see sync_missing.py's
   // _album_meta()) or for a genuinely missing/empty `images` array.
   cover_url: string | null;
+  // Release year, when Spotify gave one.
+  year?: string | null;
   // True for an album that isn't in the library: one by an artist the friend
   // likes a lot, blocked in their market (see web/artist_suggestions.py).
   suggested?: boolean;

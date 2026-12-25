@@ -77,10 +77,12 @@ export function AlbumRow({ result, state, selected, onToggle, onHide }: Props) {
       <AlbumCover coverUrl={result.cover_url} artist={result.artist} />
       <span className="result-text">
         <div className="result-title">
-          {result.artist} - {result.album}
+          {result.album}
           {locked && <span className="muted"> ({state === 'downloading' ? 'downloading...' : state})</span>}
         </div>
-        <div className="titles">Missing: {result.missing_titles.join(', ')}</div>
+        <div className="titles" title={result.missing_titles.join(', ')}>
+          {[result.artist, result.year, `${result.missing_titles.length} missing`].filter(Boolean).join(' · ')}
+        </div>
       </span>
       <button
         type="button"

@@ -21,8 +21,16 @@ class FakeSpotify:
     def __init__(self, blocked=(), absent=(), fail_after=None):
         self.blocked, self.absent, self.fail_after = blocked, absent, fail_after
         self.searches = 0
+        self.edition_searches = 0
+        self.local_edition = set()
 
     def search(self, q, type, limit, market):
+        if market == "IL":  # what the home country lists
+            self.edition_searches += 1
+            name, artist = q.removeprefix("album:").split(" artist:")
+            found = [{"id": f"{name} (IL)", "name": name, "total_tracks": 2, "images": [],
+                      "artists": [{"id": artist, "name": artist}]}] if name in self.local_edition else []
+            return {"albums": {"items": found}}
         if self.searches == self.fail_after:
             raise SpotifyException(429, -1, "slow down")
         self.searches += 1
@@ -70,6 +78,12 @@ class PopularTest(unittest.TestCase):
         self.run_job(sp, popular)
         self.assertEqual(sp.searches, 4)  # the second run came from the cache, misses included
 
+    def test_an_album_with_a_playable_local_edition_is_not_suggested(self):
+        sp = FakeSpotify(blocked={"Scorpion", "Virgin"})
+        sp.local_edition = {"Scorpion"}
+        job = self.run_job(sp, [("Drake", "Scorpion"), ("Lorde", "Virgin")])
+        self.assertEqual([r["album"] for r in job.results], ["Virgin"])
+
     def test_a_rate_limit_delivers_what_was_found_and_resumes(self):
         popular = [("Lorde", f"Album {n:02}") for n in range(30)]
         blocked = {"Album 00", "Album 29"}
@@ -87,11 +101,11 @@ class PopularTest(unittest.TestCase):
     def test_charts_are_mixed_and_no_artist_fills_them(self):
         charts = {
             "all_time": [("Radiohead", "Kid A"), ("Lorde", "Virgin")],
-            "half_yearly": [("BTS", f"Album {n}") for n in range(9)] + [("Radiohead", "Kid A")],
+            "this_year": [("BTS", f"Album {n}") for n in range(9)] + [("Radiohead", "Kid A")],
         }
 
         def get(url, params, **kwargs):
-            entries = charts[params["range"]] if params["offset"] == 0 else []
+            entries = charts.get(params["range"], []) if params["offset"] == 0 else []
             groups = [{"artist_name": artist, "release_group_name": album} for artist, album in entries]
             return SimpleNamespace(
                 status_code=200, raise_for_status=lambda: None, json=lambda: {"payload": {"release_groups": groups}}
@@ -102,6 +116,16 @@ class PopularTest(unittest.TestCase):
         self.assertEqual(popular[:3], [("Radiohead", "Kid A"), ("BTS", "Album 0"), ("Lorde", "Virgin")])
         self.assertEqual(sum(artist == "BTS" for artist, _ in popular), 5)
         self.assertEqual(popular.count(("Radiohead", "Kid A")), 1)
+
+    def test_a_dropped_connection_is_retried(self):
+        page = SimpleNamespace(status_code=204, raise_for_status=lambda: None)
+        dropped = popular_albums.requests.ConnectionError("reset")
+        with mock.patch.object(popular_albums.requests, "get", side_effect=[dropped, page, page, page]) as get:
+            self.assertEqual(popular_albums.fetch_popular(), [])
+        self.assertEqual(get.call_count, 4)
+        with mock.patch.object(popular_albums.requests, "get", side_effect=dropped):
+            with self.assertRaises(popular_albums.requests.ConnectionError):
+                popular_albums.fetch_popular()
 
 
 if __name__ == "__main__":

@@ -47,6 +47,7 @@ from sync_missing import (
     _gather_library_albums,
     _load_cache,
     _locked_keys_for_batch,
+    _album_meta,
     _RECOVERABLE_HTTP_STATUSES,
     _save_cache,
     _track_key,
@@ -118,7 +119,7 @@ def build_sync_queue(cache: dict, locked_tracks_by_album: dict, album_ids) -> li
             by_key[key] = {
                 "artist": meta["artist"], "album": meta["album"], "missing_titles": missing_titles,
                 "album_ids": [album_id],
-                "cover_url": meta.get("cover_url"),
+                "cover_url": meta.get("cover_url"), "year": meta.get("year"),
             }
         else:
             existing["album_ids"].append(album_id)
@@ -145,6 +146,52 @@ def check_batch(sp, album_ids: list[str], market: str, full_market: str | None =
     }
     catalog_cache.set_lock_statuses(entries, market)
     return entries
+
+
+def drop_available_editions(sp, albums: dict[str, dict], blocked: list[str], market: str, full_market: str) -> list[str]:
+    """`blocked` without the albums that another edition makes available.
+
+    Spotify often lists one album several times, and the copy found from another
+    country may be locked at home while the local copy plays fine. `sp` must be
+    the app-only client, so that the search really is limited to `market`. A
+    Spotify failure keeps the album: an extra suggestion beats losing the list.
+    """
+    still_blocked = []
+    for n, album_id in enumerate(blocked):
+        try:
+            if not _plays_at_home(sp, albums[album_id], album_id, market, full_market):
+                still_blocked.append(album_id)
+        except SPOTIFY_FAILURES as exc:
+            print(f"[scan_adapter] couldn't check other editions: {exc}", flush=True)
+            return still_blocked + blocked[n:]
+    return still_blocked
+
+
+def _plays_at_home(sp, album: dict, album_id: str, market: str, full_market: str) -> bool:
+    key = (album["artist"], album["album"], f"{market}:editions")
+    editions = catalog_cache.get_album_match(*key)
+    if editions is None:
+        page = sp.search(q=f"album:{album['album']} artist:{album['artist']}", type="album", limit=5, market=market)
+        editions = [
+            {"id": item["id"], "total_tracks": item.get("total_tracks") or 0}
+            for item in page["albums"]["items"]
+            if item and artist_suggestions.same_album(_album_meta(item), album)
+        ]
+        catalog_cache.set_album_match(*key, editions)
+        time.sleep(REQUEST_PAUSE_SECONDS)
+    # A much shorter edition isn't the same thing as the album.
+    editions = {
+        e["id"]: e for e in editions
+        if e["id"] != album_id and e["total_tracks"] * 4 >= album["total_tracks"] * 3
+    }
+    if not editions:
+        return False
+    statuses = catalog_cache.get_lock_statuses(editions, market)
+    pending = [i for i in editions if i not in statuses]
+    if pending:
+        statuses.update(check_batch(sp, pending, market, full_market))
+        time.sleep(REQUEST_PAUSE_SECONDS)
+    return any(not artist_suggestions.is_blocked(e, statuses.get(i) or []) for i, e in editions.items())
 
 
 def _suggest_albums(cache: dict, library_ids, job: Job, call_counter: dict) -> tuple[list[dict], bool]:

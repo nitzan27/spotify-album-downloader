@@ -12,6 +12,8 @@ export interface TrackedJob {
   albumIds?: string[]
   onlyTitles?: string[]
   createdAt: number
+  // When the server was first seen to be done with it, one way or the other.
+  finishedAt?: number
 }
 
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
@@ -40,12 +42,14 @@ function TrackedJobRow({
   job,
   downloadDirHandle,
   onJobDone,
+  onJobFinished,
   onJobFailed,
   onRetry,
 }: {
   job: TrackedJob
   downloadDirHandle: FileSystemDirectoryHandle | null
   onJobDone: (artist: string, album: string) => void
+  onJobFinished: (id: string) => void
   onJobFailed: (artist: string, album: string) => void
   onRetry: (job: TrackedJob) => void
 }) {
@@ -75,8 +79,10 @@ function TrackedJobRow({
           timer = window.setTimeout(() => poll(MAX_POLL_RETRIES), POLL_INTERVAL_MS)
         } else if (result.status === 'done') {
           onJobDone(job.artist, job.album)
+          onJobFinished(job.id)
         } else if (result.status === 'error') {
           onJobFailed(job.artist, job.album)
+          onJobFinished(job.id)
         }
       } catch (err) {
         if (cancelled) return
@@ -264,9 +270,13 @@ export function DownloadsPanel({
   jobs,
   downloadDirHandle,
   onJobDone,
+  onJobFinished,
   onJobFailed,
   onRetry,
+  onClearFinished,
 }: {
+  onJobFinished: (id: string) => void
+  onClearFinished: () => void
   jobs: TrackedJob[]
   downloadDirHandle: FileSystemDirectoryHandle | null
   onJobDone: (artist: string, album: string) => void
@@ -276,7 +286,14 @@ export function DownloadsPanel({
   if (jobs.length === 0) return null
   return (
     <div className="card">
-      <h2>Downloads</h2>
+      <div className="row">
+        <h2>Downloads</h2>
+        {jobs.some((job) => job.finishedAt) && (
+          <button type="button" className="link-button" onClick={onClearFinished}>
+            Clear finished
+          </button>
+        )}
+      </div>
       <div className="job-list">
         {jobs.map((job) => (
           <TrackedJobRow
@@ -284,6 +301,7 @@ export function DownloadsPanel({
             job={job}
             downloadDirHandle={downloadDirHandle}
             onJobDone={onJobDone}
+            onJobFinished={onJobFinished}
             onJobFailed={onJobFailed}
             onRetry={onRetry}
           />

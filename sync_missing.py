@@ -161,6 +161,7 @@ def _album_meta(album: dict) -> dict:
         "artist_id": artists[0].get("id") if artists else None,
         "album": album.get("name") or "Unknown Album",
         "cover_url": cover_url,
+        "year": (album.get("release_date") or "")[:4] or None,
     }
 
 
