@@ -26,17 +26,23 @@ SPOTIFY_REDIRECT_URI=http://127.0.0.1:8080/callback
 SPOTIFY_WEB_REDIRECT_URI=http://127.0.0.1:8000/callback
 ```
 
-Register both redirect URIs in the Spotify dashboard. The first is for `sync_missing.py`, the second for the web app. Then set `BASE_MUSIC_PATH` at the top of `album_downloader.py` to your music folder.
+Register both redirect URIs in the Spotify dashboard. The first is for `sync_missing.py`, the second for the web app. To use only the command line, set `BASE_MUSIC_PATH` at the top of `album_downloader.py` to your music folder.
 
 ## Use
 
+**In the browser (Windows):** double-click `start-local.bat`. It also needs [Node.js](https://nodejs.org/), and opens the app at `http://127.0.0.1:8000`.
+
+**On the command line:**
+
 ```
 python sync_missing.py                        # scan, and save the list to sync_queue.json
-python album_downloader.py sync_queue.json    # download every album in the list
+python album_downloader.py sync_queue.json    # download the missing tracks in the list
 python album_downloader.py                    # download one album, by prompt
 ```
 
-The scan's default market is Israel (`DEFAULT_MARKET` in `sync_missing.py`). To run the web app, see [`web/CLAUDE.md`](web/CLAUDE.md).
+If YouTube asks you to sign in, log in to YouTube in Firefox and add `YOUTUBE_COOKIES_FROM_BROWSER=firefox` to `.env`.
+
+The scan's default market is Israel (`DEFAULT_MARKET` in `sync_missing.py`). To host the web app, see [`web/CLAUDE.md`](web/CLAUDE.md); a hosted copy needs `SITE_PASSWORD`.
 
 ## Before you use it
 

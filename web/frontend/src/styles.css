@@ -245,6 +245,24 @@ select {
   transition: border-color 0.15s ease;
 }
 
+.whole-albums {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem 0;
+  font-size: 0.85rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  cursor: pointer;
+}
+
+.whole-albums input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--green);
+}
+
 input::placeholder {
   color: var(--muted);
 }

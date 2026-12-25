@@ -30,7 +30,7 @@ def _make_progress_callback(job: Job):
         elif event == "output_folder":
             job.progress = "Downloading cover art..."
         elif event == "track_start":
-            job.progress = f"Downloading track {data['track_number']}/{data['total']}: {data['title']}"
+            job.progress = f"Downloading track {data['position']}/{data['total']}: {data['title']}"
         elif event == "track_done" and not data["success"]:
             job.progress = f"Warning: {data['error']}"
         elif event == "done":
@@ -63,6 +63,8 @@ def process_job(job: Job) -> None:
             job.album,
             dest_root=job_dir,
             progress_callback=_make_progress_callback(job),
+            album_ids=job.album_ids,
+            only_titles=job.only_titles,
         )
     except SpotifyRateLimitError as exc:
         job.retry_after_seconds = exc.retry_after_seconds

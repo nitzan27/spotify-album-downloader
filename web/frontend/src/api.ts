@@ -15,6 +15,10 @@ export interface ScanJobResponse {
 export interface NewJobRequest {
   artist: string;
   album: string;
+  // From a scan result: exactly which album(s) to fetch, and which of their
+  // tracks. Without only_titles the whole album is downloaded.
+  album_ids?: string[];
+  only_titles?: string[];
 }
 
 export interface BatchJobRequest {
@@ -29,6 +33,7 @@ export interface MissingAlbumResult {
   artist: string;
   album: string;
   missing_titles: string[];
+  album_ids: string[];
   // Spotify's own cover art URL, straight from the album's `images[0]`.
   // Null for albums whose scan-cache entry predates this field (cache
   // entries aren't retroactively backfilled - see sync_missing.py's

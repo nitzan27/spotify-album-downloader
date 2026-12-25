@@ -57,6 +57,7 @@ export function ScanPanel({
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [queuing, setQueuing] = useState(false)
+  const [wholeAlbums, setWholeAlbums] = useState(false)
 
   const wasJustDownloaded = (result: MissingAlbumResult) =>
     downloadedAlbums.has(albumFolderName(result.artist, result.album))
@@ -189,7 +190,12 @@ export function ScanPanel({
     setError(null)
     try {
       const { job_ids } = await submitJobsBatch({
-        albums: selectedAlbums.map((r) => ({ artist: r.artist, album: r.album })),
+        albums: selectedAlbums.map((r) => ({
+          artist: r.artist,
+          album: r.album,
+          album_ids: r.album_ids,
+          only_titles: wholeAlbums ? undefined : r.missing_titles,
+        })),
       })
       onJobsCreated(
         job_ids.map((id, i) => ({
@@ -197,6 +203,8 @@ export function ScanPanel({
           label: `${selectedAlbums[i].artist} - ${selectedAlbums[i].album}`,
           artist: selectedAlbums[i].artist,
           album: selectedAlbums[i].album,
+          albumIds: selectedAlbums[i].album_ids,
+          onlyTitles: wholeAlbums ? undefined : selectedAlbums[i].missing_titles,
           createdAt: Date.now(),
         })),
       )
@@ -367,6 +375,10 @@ export function ScanPanel({
                   )
                 })}
               </div>
+              <label className="whole-albums">
+                <input type="checkbox" checked={wholeAlbums} onChange={(event) => setWholeAlbums(event.target.checked)} />
+                Download whole albums, not just the missing tracks
+              </label>
               <button
                 type="button"
                 className={!canDownload ? 'button-disabled-look' : undefined}
