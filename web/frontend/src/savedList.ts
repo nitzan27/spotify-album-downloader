@@ -28,7 +28,7 @@ export async function readList(file: File): Promise<MissingAlbumResult[]> {
     throw new Error(`"${file.name}" isn't a saved list of albums.`)
   }
   return entries.map((entry) => {
-    const { artist, album, missing_titles, album_ids, cover_url, suggested, popular } = entry ?? {}
+    const { artist, album, missing_titles, album_ids, cover_url, year, suggested, popular } = entry ?? {}
     if (typeof artist !== 'string' || typeof album !== 'string' || !isStringList(missing_titles)) {
       throw new Error(`"${file.name}" isn't a saved list of albums.`)
     }
@@ -38,6 +38,7 @@ export async function readList(file: File): Promise<MissingAlbumResult[]> {
       missing_titles,
       album_ids: isStringList(album_ids) ? album_ids : [],
       cover_url: typeof cover_url === 'string' && cover_url.startsWith('https://') ? cover_url : null,
+      year: typeof year === 'string' ? year : null,
       suggested: suggested === true,
       popular: popular === true,
     }

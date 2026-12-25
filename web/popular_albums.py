@@ -19,13 +19,13 @@ from sync_missing import ALBUMS_BATCH_SIZE, REQUEST_PAUSE_SECONDS, _album_meta, 
 from track_matching import pick_album
 from web import artist_suggestions, catalog_cache
 from web.jobs import Job
-from web.scan_adapter import SPOTIFY_FAILURES, build_sync_queue, check_batch
+from web.scan_adapter import SPOTIFY_FAILURES, build_sync_queue, check_batch, drop_available_editions
 
 _STATS_URL = "https://api.listenbrainz.org/1/stats/sitewide/release-groups"
 _PAGE_SIZE = 100  # ListenBrainz's maximum
-# How far down each chart to go. The recent one is there for new releases,
-# which take years to show up among the all-time ones.
-_CHARTS = {"all_time": 500, "half_yearly": 300}
+# How far down each chart to go. This year's and last year's are there for new
+# releases, which take years to show up among the all-time ones.
+_CHARTS = {"all_time": 500, "this_year": 400, "year": 300}
 # A few very devoted fan bases otherwise fill the recent chart by themselves.
 _MAX_PER_ARTIST = 5
 _ATTEMPTS = 4
@@ -68,7 +68,7 @@ def _fetch_chart(chart: str, size: int) -> list[tuple[str, str]]:
 
 
 def fetch_popular() -> list[tuple[str, str]]:
-    """Both charts, alternating, so stopping early still covers each of them."""
+    """All the charts, alternating, so stopping early still covers each of them."""
     charts = [_fetch_chart(chart, size) for chart, size in _CHARTS.items()]
     return list(dict.fromkeys(pair for pair in chain(*zip_longest(*charts)) if pair))
 
@@ -132,6 +132,8 @@ def process_popular_job(job: Job) -> None:
             raise RuntimeError("Spotify isn't answering right now. Try again in a few minutes.") from exc
         summary = " Spotify cut the search short - try again later for the rest."
 
+    job.progress = f"Making sure {len(blocked)} album(s) aren't available under another edition..."
+    blocked = drop_available_editions(sp, albums, blocked, job.market, catalog_market)
     queue = build_sync_queue({"albums_meta": albums}, locked, blocked)
     job.results = [{**entry, "popular": True} for entry in queue]
     job.progress = f"{checked} popular album(s) checked: {len(job.results)} blocked.{summary}"

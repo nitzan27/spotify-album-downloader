@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { ChangeEvent, FormEvent } from 'react'
+import type { ChangeEvent } from 'react'
 import { resumeScan, startPopular, startScan, submitJobsBatch } from '../api'
 import type { MissingAlbumResult } from '../api'
 import { albumFolderName } from '../downloadFolder'
@@ -22,13 +22,13 @@ const TABS: { id: Tab; title: string; hint: string }[] = [
   },
   {
     id: 'artists',
-    title: 'More from your artists',
+    title: 'Your artists',
     hint: "Blocked albums by the artists you like most that aren't in your library.",
   },
   {
     id: 'popular',
     title: 'Popular',
-    hint: 'Blocked albums that people everywhere listen to most, now and of all time, according to ListenBrainz. Hidden albums and ones in your other lists are left out.',
+    hint: 'Blocked albums that people everywhere listen to most: this year, last year and of all time, according to ListenBrainz.',
   },
   { id: 'hidden', title: 'Hidden', hint: "Albums you chose to hide. They don't show up in any list." },
 ]
@@ -61,8 +61,10 @@ export function ScanPanel({
 }: Props) {
   const [tab, setTab] = useState<Tab>('library')
   const [market, setMarket] = useState('IL')
-  const scan = useJobStatus()
-  const popular = useJobStatus()
+  const scan = useJobStatus('scan')
+  const popular = useJobStatus('popular')
+  const [query, setQuery] = useState('')
+  const [year, setYear] = useState('all')
   const [scanJobId, setScanJobId] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [queuing, setQueuing] = useState(false)
@@ -99,6 +101,20 @@ export function ScanPanel({
   const selectedAlbums = [...albums.entries()]
     .filter(([key, result]) => selected.has(key) && stateOf(result) === 'available')
     .map(([, result]) => result)
+
+  // Albums already in the download folder are only counted, not listed.
+  const visibleIn = (id: AlbumTab) => inTab(id).filter((result) => stateOf(result) !== 'already downloaded')
+
+  const thisYear = new Date().getFullYear()
+  const yearFilters = [
+    { id: 'all', title: 'Any year', matches: () => true },
+    { id: 'new', title: `${thisYear}`, matches: (y: number) => y === thisYear },
+    { id: 'last', title: `${thisYear - 1}`, matches: (y: number) => y === thisYear - 1 },
+    { id: 'older', title: 'Older', matches: (y: number) => y < thisYear - 1 },
+  ]
+  const matchesFilters = (result: MissingAlbumResult, byYear: boolean) =>
+    `${result.artist} ${result.album}`.toLowerCase().includes(query.trim().toLowerCase()) &&
+    (!byYear || year === 'all' || yearFilters.find(({ id }) => id === year)!.matches(Number(result.year) || NaN))
 
   const select = (results: MissingAlbumResult[]) =>
     setSelected((prev) => new Set([...prev, ...results.filter((r) => stateOf(r) === 'available').map(albumKey)]))
@@ -172,77 +188,103 @@ export function ScanPanel({
     }
   }
 
-  const marketForm = (buttonLabel: string, onStart: () => void) => (
-    <form
-      onSubmit={(event: FormEvent) => {
-        event.preventDefault()
-        onStart()
-      }}
-    >
-      <label htmlFor="market">Market</label>
-      <select id="market" value={market} onChange={(event) => setMarket(event.target.value)} required>
-        {COUNTRY_CODES.map(({ code, name }) => (
-          <option key={code} value={code}>
-            {code} - {name}
-          </option>
-        ))}
-      </select>
-      <button type="submit">{buttonLabel}</button>
-    </form>
-  )
-
   const albumList = (id: AlbumTab) => {
-    const results = inTab(id)
-    if (results.length === 0) return <p className="muted">Nothing to show here.</p>
+    const all = visibleIn(id)
+    const owned = inTab(id).length - all.length
+    const hasYears = all.some((result) => result.year)
+    const results = all.filter((result) => matchesFilters(result, hasYears))
     return (
       <>
-        <div className="row">
-          <span className="result-count">{results.length} album(s)</span>
-          <span>
-            <button type="button" className="secondary-inverted" onClick={() => select(results)}>
-              Select all
-            </button>{' '}
-            <button type="button" className="secondary-inverted" onClick={() => deselect(results)}>
-              Clear
-            </button>
-          </span>
-        </div>
-        <div className="result-list">
-          {results.map((result) => (
-            <AlbumRow
-              key={albumKey(result)}
-              result={result}
-              state={stateOf(result)}
-              selected={selected.has(albumKey(result))}
-              onToggle={() => (selected.has(albumKey(result)) ? deselect([result]) : select([result]))}
-              onHide={() => {
-                deselect([result])
-                setHidden(result, true)
-              }}
+        {all.length > 0 && (
+          <>
+            <input
+              type="search"
+              aria-label="Search this list"
+              placeholder="Search by artist or album"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
             />
-          ))}
-        </div>
+            {hasYears && (
+              <div className="tabs years" role="group" aria-label="Release year">
+                {yearFilters.map((filter) => (
+                  <button key={filter.id} type="button" aria-pressed={year === filter.id} onClick={() => setYear(filter.id)}>
+                    {filter.title}
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        )}
+        {results.length === 0 ? (
+          <p className="muted">Nothing to show here.</p>
+        ) : (
+          <>
+            <div className="row">
+              <span className="result-count">{results.length} album(s)</span>
+              <span>
+                <button type="button" className="link-button" onClick={() => select(results)}>
+                  Select all
+                </button>
+                <button type="button" className="link-button" onClick={() => deselect(results)}>
+                  Clear
+                </button>
+              </span>
+            </div>
+            <div className="result-list">
+              {results.map((result) => (
+                <AlbumRow
+                  key={albumKey(result)}
+                  result={result}
+                  state={stateOf(result)}
+                  selected={selected.has(albumKey(result))}
+                  onToggle={() => (selected.has(albumKey(result)) ? deselect([result]) : select([result]))}
+                  onHide={() => {
+                    deselect([result])
+                    setHidden(result, true)
+                  }}
+                />
+              ))}
+            </div>
+          </>
+        )}
+        {owned > 0 && <p className="muted">{owned} album(s) already in your folder are left out.</p>}
       </>
     )
   }
 
-  const jobProgress = ({ status, error }: typeof scan) => (
+  /** The button that fills a tab, and how its search is going. */
+  const controls = (job: typeof scan, label: string, onStart: () => void, canStart: boolean) => (
     <>
-      {error && (
+      {job.error && (
         <div className="status error">
-          <div className="status-text">{error}</div>
+          <div className="status-text">{job.error}</div>
         </div>
       )}
-      {status && status.status !== 'done' && (
-        <JobStatusView status={status.status} progress={status.progress} error={status.error} />
+      {job.status && job.status.status !== 'done' && (
+        <JobStatusView status={job.status.status} progress={job.status.progress} error={job.status.error} />
       )}
-      {status?.status === 'done' && <p className="muted">{status.progress}</p>}
+      {!job.inFlight && canStart && !job.status?.results && (
+        <button type="button" onClick={onStart}>
+          {label}
+        </button>
+      )}
+      {job.status?.status === 'done' && (
+        <p className="muted">
+          {job.status.progress}
+          {job.savedAt && ` Searched ${new Date(job.savedAt).toLocaleDateString()}.`}{' '}
+          {!job.inFlight && canStart && job.status.results && (
+            <button type="button" className="link-button" onClick={onStart}>
+              Search again
+            </button>
+          )}
+        </p>
+      )}
     </>
   )
 
   const scanControls = (
     <>
-      {jobProgress(scan)}
+      {controls(scan, 'Find my blocked albums', () => followScan(() => startScan({ market })), loggedIn)}
       {scan.status?.status === 'rate_limited' && scanJobId && (
         <>
           <p className="muted">
@@ -254,42 +296,37 @@ export function ScanPanel({
           </button>
         </>
       )}
-      {!scan.inFlight && !scan.status?.results && (
-        <>
-          {loggedIn ? (
-            marketForm('Scan my library', () => followScan(() => startScan({ market })))
-          ) : (
-            <p className="muted">Connect Spotify to scan, or open a list you saved from an earlier scan.</p>
-          )}
-        </>
+      {!loggedIn && !scan.status?.results && (
+        <p className="muted">Connect Spotify above to search your library. Popular albums work without it.</p>
       )}
     </>
   )
 
-  const popularControls = (
-    <>
-      {jobProgress(popular)}
-      {!popular.inFlight &&
-        !popular.status?.results &&
-        marketForm('Find popular albums', () => popular.start(() => startPopular({ market })))}
-    </>
-  )
+  const popularControls = controls(popular, 'Find popular blocked albums', () => popular.start(() => startPopular({ market })), true)
 
   const countOf = (id: Tab) => {
     if (id === 'hidden') return hidden.length
     const loaded = id === 'popular' ? scan.status?.results || popular.status?.results : scan.status?.results
-    return loaded ? inTab(id).length : null
+    return loaded ? visibleIn(id).length : null
   }
 
   const listLoaded = tab === 'popular' ? popular.status?.results || inTab('popular').length > 0 : scan.status?.results
 
-  // Only stretch to match the sidebar's height (see styles.css) once there
-  // are results to fill that space with - an empty/pre-scan card staying
-  // small looks intentional, whereas stretching it before there's anything
-  // to show would just be dead space.
   return (
-    <div className={`card${albums.size > 0 ? ' card-filled' : ''}`}>
-      <h2>Blocked albums</h2>
+    <div className="card">
+      <div className="row panel-head">
+        <h2>Blocked albums</h2>
+        <label className="market">
+          Blocked in
+          <select value={market} onChange={(event) => setMarket(event.target.value)}>
+            {COUNTRY_CODES.map(({ code, name }) => (
+              <option key={code} value={code}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
       <div className="tabs" role="tablist">
         {TABS.map(({ id, title }) => {
           const count = countOf(id)
@@ -341,50 +378,43 @@ export function ScanPanel({
         )}
       </div>
 
-      {!scan.inFlight && tab !== 'hidden' && (
-        <label className="open-list">
-          Open a saved list
-          <input type="file" accept=".json,application/json" onChange={handleOpenList} />
-        </label>
-      )}
-
-      {albums.size > 0 && tab !== 'hidden' && (
-        <>
-          <label className="whole-albums">
-            <input type="checkbox" checked={wholeAlbums} onChange={(event) => setWholeAlbums(event.target.checked)} />
-            Download whole albums, not just the missing tracks
-          </label>
+      {tab !== 'hidden' && selectedAlbums.length > 0 && (
+        <div className="download-bar">
           {queueError && (
             <div className="status error">
               <div className="status-text">{queueError}</div>
             </div>
           )}
-          <button
-            type="button"
-            className={!canDownload ? 'button-disabled-look' : undefined}
-            // When a folder isn't chosen yet, stay clickable regardless
-            // of selection so the popup always fires - the "nothing
-            // selected" disable only applies once a folder is set and
-            // that's the only remaining reason to block the click.
-            disabled={queuing || (canDownload && selectedAlbums.length === 0)}
-            onClick={handleDownloadSelected}
-          >
-            {queuing ? 'Queuing...' : `Download selected (${selectedAlbums.length})`}
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            disabled={selectedAlbums.length === 0}
-            onClick={() => saveList(selectedAlbums)}
-          >
-            Save selected as a list ({selectedAlbums.length})
-          </button>
+          <label className="whole-albums">
+            <input type="checkbox" checked={wholeAlbums} onChange={(event) => setWholeAlbums(event.target.checked)} />
+            Whole albums, not just the missing tracks
+          </label>
+          <div className="download-actions">
+            <button
+              type="button"
+              className={!canDownload ? 'button-disabled-look' : undefined}
+              disabled={queuing}
+              onClick={handleDownloadSelected}
+            >
+              {queuing ? 'Queuing...' : `Download ${selectedAlbums.length} album(s)`}
+            </button>
+            <button type="button" className="secondary" onClick={() => saveList(selectedAlbums)}>
+              Save as a list
+            </button>
+          </div>
           {hosted && (
             <p className="muted">
               To download on your own computer, save a list here and open it in the version you run there.
             </p>
           )}
-        </>
+        </div>
+      )}
+
+      {!scan.inFlight && tab !== 'hidden' && (
+        <label className="open-list">
+          Open a saved list
+          <input type="file" accept=".json,application/json" onChange={handleOpenList} />
+        </label>
       )}
     </div>
   )

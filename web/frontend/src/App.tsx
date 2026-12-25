@@ -15,19 +15,20 @@ import logoIcon from './assets/logo-icon.png'
 // or the dev server restarting mid-batch) by round-tripping through
 // localStorage, so a big batch of selected albums never has to be re-picked
 // from scratch - each row just resumes polling its own job id on mount.
-// Mirrors web/jobs.py's JOB_TTL_SECONDS: entries older than that are
-// guaranteed gone server-side, so there's no point restoring (or polling)
-// them.
+// The server keeps a job until an hour after it finishes (web/jobs.py), so a
+// finished row is dropped after that hour, and an unfinished one after a day.
 const JOBS_STORAGE_KEY = 'spotify-album-downloader:jobs'
 const JOB_TTL_MS = 60 * 60 * 1000
+const UNFINISHED_JOB_TTL_MS = 24 * JOB_TTL_MS
 
 function loadPersistedJobs(): TrackedJob[] {
   try {
     const raw = localStorage.getItem(JOBS_STORAGE_KEY)
     if (!raw) return []
     const parsed = JSON.parse(raw) as TrackedJob[]
-    const cutoff = Date.now() - JOB_TTL_MS
-    return parsed.filter((job) => job.createdAt > cutoff)
+    return parsed.filter((job) =>
+      job.finishedAt ? Date.now() - job.finishedAt < JOB_TTL_MS : Date.now() - job.createdAt < UNFINISHED_JOB_TTL_MS,
+    )
   } catch {
     return []
   }
@@ -82,6 +83,10 @@ function App() {
       return next
     })
   }
+  const markFinished = (id: string) =>
+    setJobs((prev) =>
+      prev.map((job) => (job.id === id && !job.finishedAt ? { ...job, finishedAt: Date.now() } : job)),
+    )
   const markAlbumDownloaded = (artist: string, album: string) => {
     const key = albumFolderName(artist, album)
     setDownloadedAlbums((prev) => new Set(prev).add(key))
@@ -144,56 +149,50 @@ function App() {
         </div>
       </div>
 
-      <div className="layout-sidebar">
-        <div className="layout-account">
-          {me && <ConnectAccount me={me} onLoggedOut={() => setMe({ logged_in: false, display_name: null, avatar_url: null })} />}
-        </div>
-
-        <div className="layout-folder">
-          <DownloadFolderPicker
-            onFolderChosen={(folders, _name, dirHandle) => {
-              setExistingAlbumFolders(folders)
-              setDownloadDirHandle(dirHandle)
-            }}
-          />
-        </div>
-
-        <div className="layout-manual">
-          <ManualDownloadForm
-            onJobCreated={addJob}
-            existingAlbumFolders={existingAlbumFolders}
-            canDownload={canDownload}
-            hosted={hosted}
-            onShowToast={setToastMessage}
-          />
-        </div>
-      </div>
-
-      <div className="layout-main">
-        {me && (
-          <ScanPanel
-            loggedIn={me.logged_in}
-            hosted={hosted}
-            onJobsCreated={addJobs}
-            existingAlbumFolders={existingAlbumFolders}
-            downloadedAlbums={downloadedAlbums}
-            downloadingAlbums={downloadingAlbums}
-            canDownload={canDownload}
-            downloadFolder={downloadDirHandle}
-            onBlockedDownload={() => setToastMessage('Choose a download folder above to enable downloads.')}
-          />
-        )}
-      </div>
-
-      <div className="layout-downloads">
-        <DownloadsPanel
-          jobs={jobs}
-          downloadDirHandle={downloadDirHandle}
-          onJobDone={markAlbumDownloaded}
-          onJobFailed={markAlbumDownloadFailed}
-          onRetry={handleRetryJob}
+      <div className="card setup">
+        {me && <ConnectAccount me={me} onLoggedOut={() => setMe({ logged_in: false, display_name: null, avatar_url: null, hosted })} />}
+        <DownloadFolderPicker
+          onFolderChosen={(folders, _name, dirHandle) => {
+            setExistingAlbumFolders(folders)
+            setDownloadDirHandle(dirHandle)
+          }}
         />
       </div>
+
+      <DownloadsPanel
+        jobs={jobs}
+        downloadDirHandle={downloadDirHandle}
+        onJobDone={markAlbumDownloaded}
+        onJobFinished={markFinished}
+        onClearFinished={() => setJobs((prev) => prev.filter((job) => !job.finishedAt))}
+        onJobFailed={markAlbumDownloadFailed}
+        onRetry={handleRetryJob}
+      />
+
+      {me && (
+        <ScanPanel
+          loggedIn={me.logged_in}
+          hosted={hosted}
+          onJobsCreated={addJobs}
+          existingAlbumFolders={existingAlbumFolders}
+          downloadedAlbums={downloadedAlbums}
+          downloadingAlbums={downloadingAlbums}
+          canDownload={canDownload}
+          downloadFolder={downloadDirHandle}
+          onBlockedDownload={() => setToastMessage('Choose a download folder above to enable downloads.')}
+        />
+      )}
+
+      <details className="card manual">
+        <summary>Download any album by name</summary>
+        <ManualDownloadForm
+          onJobCreated={addJob}
+          existingAlbumFolders={existingAlbumFolders}
+          canDownload={canDownload}
+          hosted={hosted}
+          onShowToast={setToastMessage}
+        />
+      </details>
     </div>
   )
 }

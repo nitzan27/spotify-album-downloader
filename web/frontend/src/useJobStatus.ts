@@ -6,10 +6,28 @@ const POLL_INTERVAL_MS = 2000
 const MAX_POLL_RETRIES = 5
 const MAX_POLL_RETRY_DELAY_MS = 15000
 
-/** Follows a scan or popular-albums job until it finishes. */
-export function useJobStatus() {
+const STORAGE_PREFIX = 'spotify-album-downloader:results:'
+
+function loadResults(key: string): { status: JobStatusResponse; savedAt: number } | null {
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE_PREFIX + key) ?? 'null')
+    return Array.isArray(stored?.status?.results) ? stored : null
+  } catch {
+    return null
+  }
+}
+
+export function forgetResults(key: string) {
+  localStorage.removeItem(STORAGE_PREFIX + key)
+}
+
+/** Follows a scan or popular-albums job until it finishes, and remembers the
+ * results in this browser, so the next visit doesn't have to search again. */
+export function useJobStatus(storageKey: string) {
   const [jobId, setJobId] = useState<string | null>(null)
-  const [status, setStatus] = useState<JobStatusResponse | null>(null)
+  const [stored] = useState(() => loadResults(storageKey))
+  const [status, setStatus] = useState<JobStatusResponse | null>(stored?.status ?? null)
+  const [savedAt, setSavedAt] = useState<number | null>(stored?.savedAt ?? null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -22,6 +40,15 @@ export function useJobStatus() {
         const result = await getJobStatus(jobId)
         if (cancelled) return
         setStatus(result)
+        if (result.status === 'done' && result.results) {
+          const now = Date.now()
+          setSavedAt(now)
+          try {
+            localStorage.setItem(STORAGE_PREFIX + storageKey, JSON.stringify({ status: result, savedAt: now }))
+          } catch {
+            // Storage is blocked or full: the results just aren't remembered.
+          }
+        }
         const stillInFlight =
           result.status === 'queued' ||
           result.status === 'running' ||
@@ -49,7 +76,7 @@ export function useJobStatus() {
       cancelled = true
       if (timer) window.clearTimeout(timer)
     }
-  }, [jobId])
+  }, [jobId, storageKey])
 
   /** Start a job and follow it; `request` is the API call that creates it. */
   const start = async (request: () => Promise<{ job_id: string }>) => {
@@ -57,6 +84,7 @@ export function useJobStatus() {
     setJobId(null)
     setError(null)
     setStatus(null)
+    setSavedAt(null)
     try {
       setJobId((await request()).job_id)
     } catch (err) {
@@ -68,10 +96,11 @@ export function useJobStatus() {
   const show = (result: JobStatusResponse) => {
     setJobId(null)
     setError(null)
+    setSavedAt(null)
     setStatus(result)
   }
 
   const inFlight = jobId !== null && !error && (!status || !['done', 'error'].includes(status.status))
 
-  return { status, error, setError, inFlight, start, show }
+  return { status, savedAt, error, setError, inFlight, start, show }
 }

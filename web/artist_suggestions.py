@@ -60,6 +60,11 @@ def _name_key(meta: dict) -> tuple:
     return tuple(words(meta["artist"])), tuple(words(meta["album"]))
 
 
+def same_album(a: dict, b: dict) -> bool:
+    """By name, so it matches across Spotify ids."""
+    return _name_key(a) == _name_key(b)
+
+
 def not_in_library(albums: dict[str, dict], cache: dict, library_ids) -> dict[str, dict]:
     """Drop albums the friend already has, including under another Spotify id
     (the same album often has a different one in each country)."""

@@ -22,7 +22,9 @@ from typing import Callable, Optional
 
 from starlette.concurrency import run_in_threadpool
 
-JOB_TTL_SECONDS = 60 * 60  # expire jobs (and their files) after 1 hour
+# Jobs (and their files) expire this long after they stop. One that is queued or
+# running never expires: with a single download worker a big batch waits hours.
+JOB_TTL_SECONDS = 60 * 60
 # Dropped from 2 to 1 - confirmed live via Render's Events log ("Ran out of
 # memory (used over 512MB)") repeatedly OOM-killing the instance mid-download.
 # Each download job runs yt-dlp + ffmpeg + a Node process (solving YouTube's
@@ -58,6 +60,7 @@ class Job:
     progress: str = ""
     error: Optional[str] = None
     created_at: float = field(default_factory=time.time)
+    finished_at: Optional[float] = None  # when a worker last let go of it
 
     # download-only
     artist: Optional[str] = None
@@ -201,7 +204,9 @@ def get_job(job_id: str) -> Optional[Job]:
 
 
 def _is_expired(job: Job) -> bool:
-    return time.time() - job.created_at > JOB_TTL_SECONDS
+    if job.status in ("queued", "running"):
+        return False
+    return time.time() - (job.finished_at or job.created_at) > JOB_TTL_SECONDS
 
 
 async def _run_worker_loop(queue: "asyncio.Queue[str]", get_worker_fn: Callable[[], Optional[Callable[[Job], None]]]) -> None:
@@ -227,6 +232,7 @@ async def _run_worker_loop(queue: "asyncio.Queue[str]", get_worker_fn: Callable[
             job.status = "error"
             job.error = str(exc)
         finally:
+            job.finished_at = time.time()
             queue.task_done()
 
 

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { MeResponse } from '../api'
 import { logout } from '../api'
+import { forgetResults } from '../useJobStatus'
 
 interface Props {
   me: MeResponse
@@ -24,6 +25,7 @@ function Avatar({ avatarUrl, displayName }: { avatarUrl: string | null; displayN
 export function ConnectAccount({ me, onLoggedOut }: Props) {
   const handleLogout = async () => {
     await logout()
+    forgetResults('scan')
     onLoggedOut()
   }
 
