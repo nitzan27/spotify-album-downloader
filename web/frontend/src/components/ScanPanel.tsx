@@ -73,8 +73,8 @@ export function ScanPanel({
   const { hidden, setHidden, syncError } = useHiddenAlbums(downloadFolder)
   const hiddenKeys = new Set(hidden.map(albumKey))
 
-  // Every list together, each album once: one that is both in the library and
-  // popular stays in the library's list.
+  // Every list together, each album once, so an album that appears in two tabs
+  // is selected, hidden and downloaded as one.
   const albums = new Map<string, MissingAlbumResult>()
   for (const result of [...(scan.status?.results ?? []), ...(popular.status?.results ?? [])]) {
     const key = albumKey(result)
@@ -82,10 +82,14 @@ export function ScanPanel({
   }
 
   const inTab = (id: AlbumTab) => {
-    const results = [...albums.values()].filter((result) => tabOf(result) === id)
-    // The popular ones arrive most popular first, which is worth keeping.
-    if (id === 'popular') return results
-    return results.sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album))
+    const own = [...albums.values()].filter((result) => tabOf(result) === id)
+    // Popular lists everything popular, including what a scan also found, and
+    // keeps the order the results arrive in: most popular first.
+    if (id === 'popular') {
+      const keys = new Set([...(popular.status?.results ?? []), ...own].map(albumKey))
+      return [...keys].flatMap((key) => albums.get(key) ?? [])
+    }
+    return own.sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album))
   }
 
   const stateOf = (result: MissingAlbumResult) => {
@@ -306,7 +310,8 @@ export function ScanPanel({
 
   const countOf = (id: Tab) => {
     if (id === 'hidden') return hidden.length
-    const loaded = id === 'popular' ? scan.status?.results || popular.status?.results : scan.status?.results
+    // A scan's albums can also be popular, but that isn't the popular search.
+    const loaded = id === 'popular' ? popular.status?.results || inTab(id).length > 0 : scan.status?.results
     return loaded ? visibleIn(id).length : null
   }
 
