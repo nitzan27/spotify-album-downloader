@@ -2,6 +2,8 @@ export interface MeResponse {
   logged_in: boolean;
   display_name: string | null;
   avatar_url: string | null;
+  // True on the deployed site, false when run on the friend's own computer.
+  hosted?: boolean;
 }
 
 export interface ScanRequest {
@@ -69,9 +71,9 @@ export interface JobStatusResponse {
   // track that succeeded, naming which source it came from. Always [] for
   // scan jobs.
   succeeded_tracks?: SucceededTrack[];
-  // Download jobs only: non-empty only when status is "done" but some
-  // tracks couldn't be found on any source - the job still delivers a zip of
-  // whatever succeeded. Always [] for scan jobs.
+  // Download jobs only: tracks that couldn't be found on any source, and why.
+  // A "done" job still delivers a zip of whatever succeeded; an "error" job
+  // lists every track here if they all failed. Always [] for scan jobs.
   failed_tracks?: FailedTrack[];
   // Download jobs only: total tracks attempted; null for scan jobs.
   total_tracks?: number | null;

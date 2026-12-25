@@ -22,7 +22,7 @@ from spotipy.oauth2 import SpotifyOauthError
 from web import jobs, sessions
 from web.downloader_adapter import process_job, remove_job_files
 from web.scan_adapter import process_scan_job, resume_scan_job
-from web.site_access import is_https, require_site_password
+from web.site_access import IS_DEPLOYED, is_https, require_site_password
 from web.spotify_auth import finish_login, get_authenticated_client, start_login
 
 # The React/TS SPA build (web/frontend/, built via `npm run build`) - built
@@ -272,7 +272,7 @@ def logout(request: Request):
 def me(request: Request):
     session = _get_session(request)
     if session is None or not session.token_info:
-        return {"logged_in": False, "display_name": None, "avatar_url": None}
+        return {"logged_in": False, "display_name": None, "avatar_url": None, "hosted": IS_DEPLOYED}
 
     if session.display_name is None:
         sp = get_authenticated_client(session)
@@ -285,7 +285,10 @@ def me(request: Request):
         except Exception:
             pass  # token may be invalid/revoked; still report logged_in based on stored token_info
 
-    return {"logged_in": True, "display_name": session.display_name, "avatar_url": session.avatar_url}
+    return {
+        "logged_in": True, "display_name": session.display_name, "avatar_url": session.avatar_url,
+        "hosted": IS_DEPLOYED,
+    }
 
 
 class ScanRequest(BaseModel):

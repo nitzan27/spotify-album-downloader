@@ -94,6 +94,7 @@ CACHE_PATH = ".spotify_scan_cache.json"
 # it instead of one album_tracks() call per album cuts request volume ~20x,
 # which is what was tripping Spotify's rate limiter on a 400+ album library.
 ALBUMS_BATCH_SIZE = 20
+PLAYLIST_RETRY_SECONDS = 3  # before asking again for a playlist list that came back empty or short
 REQUEST_PAUSE_SECONDS = 0.2
 
 # How long a cached region-lock result is trusted before we re-check it.
@@ -271,6 +272,27 @@ def _gather_liked_song_albums(sp: spotipy.Spotify, cache: dict, progress_cb) -> 
     return set(liked_cache["album_ids"])
 
 
+def _list_playlists(sp: spotipy.Spotify) -> list[dict]:
+    """All of the user's playlists.
+
+    Seen live: a scan of a library with 100 playlists finished normally with
+    none of their albums, and the next scan found them all. So an empty or
+    short list is asked for again instead of being believed the first time.
+    """
+    for attempt in range(2):
+        if attempt:
+            time.sleep(PLAYLIST_RETRY_SECONDS)
+        first_page = sp.current_user_playlists(limit=50)
+        playlists = list(_paginate(sp, first_page))
+        total = first_page.get("total") or 0
+        if playlists and len(playlists) >= total:
+            break
+    if len(playlists) < total:
+        # A recoverable status, so the scan stops cleanly and can be resumed.
+        raise SpotifyException(502, -1, f"Spotify listed only {len(playlists)} of {total} playlists")
+    return [playlist for playlist in playlists if playlist]
+
+
 def _gather_playlist_albums(sp: spotipy.Spotify, cache: dict, progress_cb) -> set[str]:
     """Return every album id referenced by any playlist track, reusing the cache per-playlist.
 
@@ -281,8 +303,7 @@ def _gather_playlist_albums(sp: spotipy.Spotify, cache: dict, progress_cb) -> se
     this is what a real 502 storm hit partway through playlist ~90 of 95.
     """
     playlists_cache = cache["playlists"]
-    first_page = sp.current_user_playlists(limit=50)
-    all_playlists = list(_paginate(sp, first_page))
+    all_playlists = _list_playlists(sp)
     progress_cb(f"[Info] Found {len(all_playlists)} playlist(s) to check.")
 
     all_ids = set()

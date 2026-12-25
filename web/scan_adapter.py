@@ -288,7 +288,11 @@ def process_scan_job(job: Job) -> None:
             return
 
         job.results = _build_sync_queue(cache, locked_tracks_by_album, all_album_ids)
-        summary = f"{total} album(s) checked, {len(job.results)} with missing tracks."
+        # The playlist count is there so a scan that missed them can be noticed.
+        summary = (
+            f"{total} album(s) checked, including {len(cache['playlists'])} playlist(s): "
+            f"{len(job.results)} with missing tracks."
+        )
 
         # An extra on top of a finished scan, so a failure here delivers what
         # was found instead of holding the library results back. Everything

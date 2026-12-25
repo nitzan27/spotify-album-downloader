@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { ChangeEvent, FormEvent } from 'react'
 import {
   getJobStatus,
   isNetworkError,
@@ -10,6 +10,7 @@ import {
 import type { JobStatusResponse, MissingAlbumResult } from '../api'
 import { albumFolderName } from '../downloadFolder'
 import { COUNTRY_CODES } from '../countryCodes'
+import { readList, saveList } from '../savedList'
 import { JobStatusView } from './JobStatusView'
 import type { TrackedJob } from './DownloadsPanel'
 
@@ -35,6 +36,8 @@ function AlbumCover({ coverUrl, artist }: { coverUrl: string | null; artist: str
 }
 
 interface Props {
+  loggedIn: boolean
+  hosted: boolean
   onJobsCreated: (jobs: TrackedJob[]) => void
   existingAlbumFolders: Set<string> | null
   downloadedAlbums: Set<string>
@@ -44,6 +47,8 @@ interface Props {
 }
 
 export function ScanPanel({
+  loggedIn,
+  hosted,
   onJobsCreated,
   existingAlbumFolders,
   downloadedAlbums,
@@ -119,6 +124,22 @@ export function ScanPanel({
     } catch (err) {
       setError((err as Error).message)
     }
+  }
+
+  const handleOpenList = async (event: ChangeEvent<HTMLInputElement>) => {
+    const input = event.target
+    const file = input.files?.[0]
+    if (!file) return
+    setError(null)
+    try {
+      const albums = await readList(file)
+      setJobId(null)
+      setSelected(new Set())
+      setStatus({ status: 'done', progress: `Opened "${file.name}".`, error: null, results: albums })
+    } catch (err) {
+      setError((err as Error).message)
+    }
+    input.value = '' // so choosing the same file again still fires
   }
 
   const handleResume = async () => {
@@ -233,6 +254,7 @@ export function ScanPanel({
   // are results to fill that space with - an empty/pre-scan card staying
   // small looks intentional, whereas stretching it before there's anything
   // to show would just be dead space.
+  const scanning = jobId !== null && !error && (!status || !['done', 'error'].includes(status.status))
   const hasResults = results !== null && results.length > 0
 
   return (
@@ -243,7 +265,9 @@ export function ScanPanel({
         downloaded yet, plus blocked albums by the artists you like most.
       </p>
 
-      {!jobId && (
+      {!loggedIn && <p className="muted">Connect Spotify to scan, or open a list you saved from an earlier scan.</p>}
+
+      {!jobId && loggedIn && (
         <form onSubmit={handleStart}>
           <label htmlFor="market">Market</label>
           <select id="market" value={market} onChange={(event) => setMarket(event.target.value)} required>
@@ -255,6 +279,13 @@ export function ScanPanel({
           </select>
           <button type="submit">Scan my library</button>
         </form>
+      )}
+
+      {!scanning && (
+        <label className="open-list">
+          Open a saved list
+          <input type="file" accept=".json,application/json" onChange={handleOpenList} />
+        </label>
       )}
 
       {error && (
@@ -414,6 +445,19 @@ export function ScanPanel({
               >
                 {queuing ? 'Queuing...' : `Download selected (${selected.size})`}
               </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={selected.size === 0}
+                onClick={() => saveList(results.filter((_, i) => selected.has(i)))}
+              >
+                Save selected as a list ({selected.size})
+              </button>
+              {hosted && (
+                <p className="muted">
+                  To download on your own computer, save a list here and open it in the version you run there.
+                </p>
+              )}
             </>
           )}
         </>

@@ -18,7 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 SITE_PASSWORD = os.environ.get("SITE_PASSWORD", "")
 # Render sets RENDER=true on every service. A deployed site with no password
 # stays closed rather than silently open to anyone with the URL.
-_IS_DEPLOYED = bool(os.environ.get("RENDER"))
+IS_DEPLOYED = bool(os.environ.get("RENDER"))
 
 COOKIE_NAME = "site_access"
 COOKIE_TTL_SECONDS = 30 * 24 * 60 * 60
@@ -105,7 +105,7 @@ async def require_site_password(request: Request, call_next) -> Response:
     if request.url.path in _OPEN_PATHS:
         return await call_next(request)
     if not SITE_PASSWORD:
-        if _IS_DEPLOYED:
+        if IS_DEPLOYED:
             return _page("This site is locked: its owner needs to set SITE_PASSWORD.", 503, form=False)
         return await call_next(request)
     if request.url.path == LOGIN_PATH and request.method == "POST":

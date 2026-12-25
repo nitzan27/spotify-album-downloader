@@ -4,14 +4,17 @@ import { submitJob } from '../api'
 import { albumFolderName } from '../downloadFolder'
 import type { TrackedJob } from './DownloadsPanel'
 
+const LOCAL_VERSION_URL = 'https://github.com/nitzan27/spotify-album-downloader#use'
+
 interface Props {
   onJobCreated: (job: TrackedJob) => void
   existingAlbumFolders: Set<string> | null
   canDownload: boolean
+  hosted: boolean
   onShowToast: (message: string) => void
 }
 
-export function ManualDownloadForm({ onJobCreated, existingAlbumFolders, canDownload, onShowToast }: Props) {
+export function ManualDownloadForm({ onJobCreated, existingAlbumFolders, canDownload, hosted, onShowToast }: Props) {
   const [artist, setArtist] = useState('')
   const [album, setAlbum] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -64,6 +67,15 @@ export function ManualDownloadForm({ onJobCreated, existingAlbumFolders, canDown
   return (
     <div className="card">
       <h2>Download an album</h2>
+      {hosted && (
+        <p className="muted">
+          YouTube often blocks this site's server, so some songs may fail here. Downloads work better from{' '}
+          <a href={LOCAL_VERSION_URL} target="_blank" rel="noreferrer">
+            the version you run on your own computer
+          </a>
+          .
+        </p>
+      )}
       <form onSubmit={handleSubmit} noValidate>
         <label htmlFor="artist">Artist</label>
         <input
