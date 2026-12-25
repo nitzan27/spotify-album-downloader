@@ -152,6 +152,7 @@ body {
      each other because their label lengths differ so much. */
   .layout-folder .card > button,
   .layout-main .card > button,
+  .tab-content > button,
   .layout-main .card form button,
   .layout-manual .card form button {
     display: block;
@@ -621,21 +622,49 @@ a.download:hover {
 }
 
 .hidden-albums {
-  margin-top: 1rem;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
-
-.hidden-albums summary {
-  cursor: pointer;
-}
-
-.hidden-albums ul {
-  max-height: 15rem;
-  margin: 0.5rem 0 0;
+  max-height: 25rem;
+  margin: 0;
   padding: 0;
   overflow-y: auto;
+  color: var(--muted);
+  font-size: 0.85rem;
   list-style: none;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 1rem;
+}
+
+.tabs button {
+  padding: 0.4rem 0.85rem;
+  background: var(--elevated);
+  color: var(--text);
+  font-size: 0.8rem;
+}
+
+.tabs button:hover:not(:disabled) {
+  background: var(--elevated);
+  color: var(--green);
+}
+
+.tabs button[aria-selected='true'],
+.tabs button[aria-selected='true']:hover {
+  background: var(--text);
+  color: #000000;
+}
+
+.tab-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.tab-content > p,
+.tab-content .result-list {
+  margin: 0;
 }
 
 .hidden-albums li {

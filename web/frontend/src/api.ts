@@ -44,6 +44,8 @@ export interface MissingAlbumResult {
   // True for an album that isn't in the library: one by an artist the friend
   // likes a lot, blocked in their market (see web/artist_suggestions.py).
   suggested?: boolean;
+  // True for one that is popular in general (see web/popular_albums.py).
+  popular?: boolean;
 }
 
 export interface SucceededTrack {
@@ -60,7 +62,7 @@ export interface JobStatusResponse {
   status: "queued" | "running" | "done" | "error" | "rate_limited";
   progress: string;
   error: string | null;
-  results?: MissingAlbumResult[]; // Populated only for completed scan jobs
+  results?: MissingAlbumResult[] | null; // Only for completed scan and popular jobs
   // True while the backend may still auto-requeue this same job id (see
   // jobs.MAX_AUTO_RETRIES) - for a scan, false means a rate_limited job
   // needs an explicit "Resume scan" click; a download has no such button and
@@ -135,6 +137,20 @@ export async function startScan(
   payload: ScanRequest,
 ): Promise<ScanJobResponse> {
   const res = await fetch("/scan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<ScanJobResponse>(res);
+}
+
+/**
+ * POST /popular - Look for popular albums blocked in a market. Needs no Spotify login.
+ */
+export async function startPopular(
+  payload: ScanRequest,
+): Promise<ScanJobResponse> {
+  const res = await fetch("/popular", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

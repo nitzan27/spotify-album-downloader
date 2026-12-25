@@ -13,12 +13,9 @@
  * Both need real read/write access, which is why pickDownloadFolder()
  * requests mode: "readwrite" - one picker interaction covers both.
  *
- * Deliberately has no persistence layer of its own: the chosen folder handle
- * lives only in React state for the current page load. Re-picking is a
- * one-click action, and the reason the duplicate-check exists (catching
- * duplicates "even a long time later") is satisfied by reading the real
- * folder fresh each time rather than the app remembering anything about
- * past downloads itself - no server involvement, no expiring cache.
+ * Which folder was chosen is remembered (rememberedFolder.ts), but nothing
+ * about past downloads is: the duplicate check reads the real folder fresh
+ * each time - no server involvement, no expiring cache.
  */
 
 import { unzipSync } from "fflate";

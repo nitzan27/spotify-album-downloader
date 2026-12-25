@@ -179,6 +179,7 @@ function App() {
             downloadedAlbums={downloadedAlbums}
             downloadingAlbums={downloadingAlbums}
             canDownload={canDownload}
+            downloadFolder={downloadDirHandle}
             onBlockedDownload={() => setToastMessage('Choose a download folder above to enable downloads.')}
           />
         )}

@@ -53,7 +53,7 @@ MAX_AUTO_RETRY_DELAY_SECONDS = 300
 @dataclass
 class Job:
     id: str
-    job_type: str  # "download" | "scan"
+    job_type: str  # "download" | "scan" | "popular"
     status: str = "queued"  # queued -> running -> done | error | rate_limited (scan only)
     progress: str = ""
     error: Optional[str] = None
@@ -83,7 +83,7 @@ class Job:
     # a friend to notice the phrase inside one track's failure reason text.
     cookies_stale: bool = False
 
-    # scan-only
+    # scan and popular (a popular job has no session: it reads nobody's library)
     session_id: Optional[str] = None
     market: Optional[str] = None
     results: Optional[list[dict]] = None  # final sync-queue-shaped output when done
@@ -148,6 +148,23 @@ def create_scan_job(session_id: str, market: str, initial_api_call_count: int = 
     JOBS[job.id] = job
     _scan_queue.put_nowait(job.id)
     return job
+
+
+def create_popular_job(market: str) -> Job:
+    """Shares the scan queue, so it never competes with a scan for Spotify's
+    rate limit."""
+    job = Job(id=str(uuid.uuid4()), job_type="popular", market=market, progress="Waiting for a running scan to finish...")
+    JOBS[job.id] = job
+    _scan_queue.put_nowait(job.id)
+    return job
+
+
+def find_active_popular(market: str) -> Optional[Job]:
+    """The queued or running popular job for `market`, whoever started it."""
+    for job in JOBS.values():
+        if job.job_type == "popular" and job.market == market and job.status in ("queued", "running") and not _is_expired(job):
+            return job
+    return None
 
 
 def find_active_scan(session_id: str, market: str) -> Optional[Job]:
