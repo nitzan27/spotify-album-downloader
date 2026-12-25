@@ -28,19 +28,34 @@ _PAGE_SIZE = 100  # ListenBrainz's maximum
 _CHARTS = {"all_time": 500, "half_yearly": 300}
 # A few very devoted fan bases otherwise fill the recent chart by themselves.
 _MAX_PER_ARTIST = 5
+_ATTEMPTS = 4
+
+
+def _get_page(chart: str, offset: int) -> requests.Response:
+    """One page of a chart. ListenBrainz sometimes drops a connection or is
+    briefly unavailable, and one such page shouldn't lose the whole search."""
+    for attempt in range(_ATTEMPTS):
+        try:
+            response = requests.get(
+                _STATS_URL,
+                params={"range": chart, "count": _PAGE_SIZE, "offset": offset},
+                headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
+                timeout=20,
+            )
+            response.raise_for_status()
+            return response
+        except requests.RequestException as exc:
+            print(f"[popular_albums] ListenBrainz attempt {attempt + 1}/{_ATTEMPTS} failed: {exc}", flush=True)
+            if attempt == _ATTEMPTS - 1:
+                raise
+            time.sleep(2 ** (attempt + 1))
 
 
 def _fetch_chart(chart: str, size: int) -> list[tuple[str, str]]:
     """(artist, album) pairs, most-played first."""
     albums, per_artist = [], {}
     for offset in range(0, size, _PAGE_SIZE):
-        response = requests.get(
-            _STATS_URL,
-            params={"range": chart, "count": _PAGE_SIZE, "offset": offset},
-            headers={"User-Agent": MUSICBRAINZ_USER_AGENT},
-            timeout=20,
-        )
-        response.raise_for_status()
+        response = _get_page(chart, offset)
         if response.status_code == 204:  # this chart isn't calculated right now
             break
         for entry in response.json()["payload"]["release_groups"]:

@@ -103,6 +103,16 @@ class PopularTest(unittest.TestCase):
         self.assertEqual(sum(artist == "BTS" for artist, _ in popular), 5)
         self.assertEqual(popular.count(("Radiohead", "Kid A")), 1)
 
+    def test_a_dropped_connection_is_retried(self):
+        page = SimpleNamespace(status_code=204, raise_for_status=lambda: None)
+        dropped = popular_albums.requests.ConnectionError("reset")
+        with mock.patch.object(popular_albums.requests, "get", side_effect=[dropped, page, page]) as get:
+            self.assertEqual(popular_albums.fetch_popular(), [])
+        self.assertEqual(get.call_count, 3)
+        with mock.patch.object(popular_albums.requests, "get", side_effect=dropped):
+            with self.assertRaises(popular_albums.requests.ConnectionError):
+                popular_albums.fetch_popular()
+
 
 if __name__ == "__main__":
     unittest.main()
