@@ -28,8 +28,13 @@ import os
 import sqlite3
 from contextlib import closing
 from datetime import date, timedelta
+from typing import Optional
 
 from sync_missing import LOCK_STATUS_TTL_DAYS
+
+# Much shorter than the lock-status TTL: a new release is the main thing the
+# discography lookup is there to find.
+ARTIST_ALBUMS_TTL_DAYS = 3
 
 DB_PATH = os.path.join(os.path.dirname(__file__), ".web_scan_cache", "catalog.db")
 
@@ -48,7 +53,38 @@ def _connect() -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS artist_albums (
+            artist_id TEXT NOT NULL,
+            market TEXT NOT NULL,
+            checked_at TEXT NOT NULL,
+            albums TEXT NOT NULL,
+            PRIMARY KEY (artist_id, market)
+        )
+        """
+    )
     return conn
+
+
+def get_artist_albums(artist_id: str, market: str) -> Optional[list[dict]]:
+    """An artist's cached discography as listed in `market`, or None if it
+    isn't cached or is older than ARTIST_ALBUMS_TTL_DAYS."""
+    cutoff = (date.today() - timedelta(days=ARTIST_ALBUMS_TTL_DAYS)).isoformat()
+    with closing(_connect()) as conn, conn:
+        row = conn.execute(
+            "SELECT albums FROM artist_albums WHERE artist_id = ? AND market = ? AND checked_at >= ?",
+            [artist_id, market, cutoff],
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def set_artist_albums(artist_id: str, market: str, albums: list[dict]) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO artist_albums (artist_id, market, checked_at, albums) VALUES (?, ?, ?, ?)",
+            [artist_id, market, date.today().isoformat(), json.dumps(albums)],
+        )
 
 
 def get_lock_statuses(album_ids, market: str) -> dict:

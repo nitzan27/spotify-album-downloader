@@ -154,6 +154,19 @@ export function ScanPanel({
         .sort((a, b) => results[a].artist.localeCompare(results[b].artist) || results[a].album.localeCompare(results[b].album))
     : []
 
+  const sections = [
+    {
+      title: 'In your library, with missing tracks',
+      hint: null,
+      indices: sortedIndices.filter((i) => !results?.[i].suggested),
+    },
+    {
+      title: 'More from artists you like',
+      hint: "Albums blocked in your market that aren't in your library.",
+      indices: sortedIndices.filter((i) => results?.[i].suggested),
+    },
+  ]
+
   // If a download folder is (re-)chosen, an album finishes downloading, or an
   // album starts downloading (e.g. queued from a previous scan), drop any
   // now-unselectable albums from the selection.
@@ -169,14 +182,14 @@ export function ScanPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [existingAlbumFolders, downloadedAlbums, downloadingAlbums, results])
 
-  const selectAll = () => {
+  const selectAll = (indices: number[]) => {
     if (!results) return
-    setSelected(
-      new Set(results.map((_, i) => i).filter((i) => !isAlreadyDownloaded(results[i]) && !isDownloading(results[i]))),
-    )
+    const available = indices.filter((i) => !isAlreadyDownloaded(results[i]) && !isDownloading(results[i]))
+    setSelected((prev) => new Set([...prev, ...available]))
   }
 
-  const clearSelection = () => setSelected(new Set())
+  const clearSelection = (indices: number[]) =>
+    setSelected((prev) => new Set([...prev].filter((i) => !indices.includes(i))))
 
   const handleDownloadSelected = async () => {
     if (!canDownload) {
@@ -208,7 +221,7 @@ export function ScanPanel({
           createdAt: Date.now(),
         })),
       )
-      clearSelection()
+      setSelected(new Set())
     } catch (err) {
       setError((err as Error).message)
     } finally {
@@ -227,7 +240,7 @@ export function ScanPanel({
       <h2>Scan for region-locked tracks</h2>
       <p className="muted">
         Finds albums in your saved library and playlists with tracks unavailable in your market that you don't have
-        downloaded yet.
+        downloaded yet, plus blocked albums by the artists you like most.
       </p>
 
       {!jobId && (
@@ -277,104 +290,114 @@ export function ScanPanel({
 
       {status?.status === 'done' && results && (
         <>
+          <p className="muted" style={{ marginTop: '1rem' }}>
+            {status.progress}
+          </p>
           {results.length === 0 ? (
             <p className="muted" style={{ marginTop: '1rem' }}>
               Nothing found - every region-locked track already has a home.
             </p>
           ) : (
             <>
-              <div className="row" style={{ marginTop: '1rem' }}>
-                <span className="result-count">
-                  {results.length} album{results.length === 1 ? '' : 's'} with missing tracks
-                </span>
-                <span>
-                  <button type="button" className="secondary-inverted" onClick={selectAll}>
-                    Select all
-                  </button>{' '}
-                  <button type="button" className="secondary-inverted" onClick={clearSelection}>
-                    Clear
-                  </button>
-                </span>
-              </div>
-              <div className="result-list">
-                {sortedIndices.map((i: number) => {
-                  const result = results[i]
-                  const already = isAlreadyDownloaded(result)
-                  const downloading = isDownloading(result)
-                  const locked = already || downloading
-                  return (
-                    <div
-                      key={`${result.artist}-${result.album}-${i}`}
-                      className={`result-item${locked ? ' already-downloaded' : ''}`}
-                      onClick={() => {
-                        if (!locked) toggle(i)
-                      }}
-                    >
-                      {downloading ? (
-                        <span className="result-check" role="img" aria-label="Downloading">
-                          <span className="spinner" />
-                        </span>
-                      ) : already ? (
-                        <span className="result-check" role="img" aria-label="Already downloaded">
-                          <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                            <circle cx="8" cy="8" r="8" fill="#1DB954" />
-                            <path
-                              d="M4.5 8.3L6.8 10.6L11.5 5.6"
-                              stroke="#000000"
-                              strokeWidth="1.6"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          </svg>
-                        </span>
-                      ) : (
-                        <span
-                          className={`result-check album-toggle${selected.has(i) ? ' checked' : ''}`}
-                          role="checkbox"
-                          aria-checked={selected.has(i)}
-                          tabIndex={0}
-                          onKeyDown={(event) => {
-                            if (event.key === ' ' || event.key === 'Enter') {
-                              event.preventDefault()
-                              toggle(i)
-                            }
-                          }}
-                        >
-                          {selected.has(i) ? (
-                            <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                              <circle cx="8" cy="8" r="8" fill="#1DB954" />
-                              <path
-                                d="M4.5 8.3L6.8 10.6L11.5 5.6"
-                                stroke="#000000"
-                                strokeWidth="1.6"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              />
-                            </svg>
-                          ) : (
-                            <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
-                              <circle cx="8" cy="8" r="7.25" stroke="#B3B3B3" strokeWidth="1.5" />
-                              <path d="M8 4.75V11.25" stroke="#B3B3B3" strokeWidth="1.5" strokeLinecap="round" />
-                              <path d="M4.75 8H11.25" stroke="#B3B3B3" strokeWidth="1.5" strokeLinecap="round" />
-                            </svg>
-                          )}
-                        </span>
-                      )}
-                      <AlbumCover coverUrl={result.cover_url} artist={result.artist} />
-                      <span className="result-text">
-                        <div className="result-title">
-                          {result.artist} - {result.album}
-                          {downloading && <span className="muted"> (downloading...)</span>}
-                          {!downloading && already && (
-                            <span className="muted"> ({wasJustDownloaded(result) ? 'downloaded' : 'already downloaded'})</span>
-                          )}
-                        </div>
-                        <div className="titles">Missing: {result.missing_titles.join(', ')}</div>
+              {sections
+                .filter(({ indices }) => indices.length > 0)
+                .map(({ title, hint, indices }) => (
+                  <section key={title}>
+                    <div className="row" style={{ marginTop: '1rem' }}>
+                      <span className="result-count">
+                        {title} ({indices.length})
+                      </span>
+                      <span>
+                        <button type="button" className="secondary-inverted" onClick={() => selectAll(indices)}>
+                          Select all
+                        </button>{' '}
+                        <button type="button" className="secondary-inverted" onClick={() => clearSelection(indices)}>
+                          Clear
+                        </button>
                       </span>
                     </div>
-                  )
-                })}
-              </div>
+                    {hint && <p className="muted">{hint}</p>}
+                    <div className="result-list">
+                      {indices.map((i: number) => {
+                        const result = results[i]
+                        const already = isAlreadyDownloaded(result)
+                        const downloading = isDownloading(result)
+                        const locked = already || downloading
+                        return (
+                          <div
+                            key={`${result.artist}-${result.album}-${i}`}
+                            className={`result-item${locked ? ' already-downloaded' : ''}`}
+                            onClick={() => {
+                              if (!locked) toggle(i)
+                            }}
+                          >
+                            {downloading ? (
+                              <span className="result-check" role="img" aria-label="Downloading">
+                                <span className="spinner" />
+                              </span>
+                            ) : already ? (
+                              <span className="result-check" role="img" aria-label="Already downloaded">
+                                <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                  <circle cx="8" cy="8" r="8" fill="#1DB954" />
+                                  <path
+                                    d="M4.5 8.3L6.8 10.6L11.5 5.6"
+                                    stroke="#000000"
+                                    strokeWidth="1.6"
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                </svg>
+                              </span>
+                            ) : (
+                              <span
+                                className={`result-check album-toggle${selected.has(i) ? ' checked' : ''}`}
+                                role="checkbox"
+                                aria-checked={selected.has(i)}
+                                tabIndex={0}
+                                onKeyDown={(event) => {
+                                  if (event.key === ' ' || event.key === 'Enter') {
+                                    event.preventDefault()
+                                    toggle(i)
+                                  }
+                                }}
+                              >
+                                {selected.has(i) ? (
+                                  <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                    <circle cx="8" cy="8" r="8" fill="#1DB954" />
+                                    <path
+                                      d="M4.5 8.3L6.8 10.6L11.5 5.6"
+                                      stroke="#000000"
+                                      strokeWidth="1.6"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    />
+                                  </svg>
+                                ) : (
+                                  <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+                                    <circle cx="8" cy="8" r="7.25" stroke="#B3B3B3" strokeWidth="1.5" />
+                                    <path d="M8 4.75V11.25" stroke="#B3B3B3" strokeWidth="1.5" strokeLinecap="round" />
+                                    <path d="M4.75 8H11.25" stroke="#B3B3B3" strokeWidth="1.5" strokeLinecap="round" />
+                                  </svg>
+                                )}
+                              </span>
+                            )}
+                            <AlbumCover coverUrl={result.cover_url} artist={result.artist} />
+                            <span className="result-text">
+                              <div className="result-title">
+                                {result.artist} - {result.album}
+                                {downloading && <span className="muted"> (downloading...)</span>}
+                                {!downloading && already && (
+                                  <span className="muted"> ({wasJustDownloaded(result) ? 'downloaded' : 'already downloaded'})</span>
+                                )}
+                              </div>
+                              <div className="titles">Missing: {result.missing_titles.join(', ')}</div>
+                            </span>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </section>
+                ))}
               <label className="whole-albums">
                 <input type="checkbox" checked={wholeAlbums} onChange={(event) => setWholeAlbums(event.target.checked)} />
                 Download whole albums, not just the missing tracks

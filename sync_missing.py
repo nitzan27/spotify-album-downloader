@@ -155,7 +155,12 @@ def _album_meta(album: dict) -> dict:
     artist_name = artists[0]["name"] if artists else "Unknown Artist"
     images = album.get("images") or []
     cover_url = images[0]["url"] if images else None
-    return {"artist": artist_name, "album": album.get("name") or "Unknown Album", "cover_url": cover_url}
+    return {
+        "artist": artist_name,
+        "artist_id": artists[0].get("id") if artists else None,
+        "album": album.get("name") or "Unknown Album",
+        "cover_url": cover_url,
+    }
 
 
 def _gather_saved_albums(sp: spotipy.Spotify, cache: dict, progress_cb) -> set[str]:
@@ -240,6 +245,12 @@ def _gather_liked_song_albums(sp: spotipy.Spotify, cache: dict, progress_cb) -> 
                 if album["id"] not in liked_cache["album_ids"]:
                     liked_cache["album_ids"].append(album["id"])
                 cache["albums_meta"][album["id"]] = _album_meta(album)
+            # How many liked songs each artist has: how web/artist_suggestions.py
+            # tells a favorite artist from a one-off like.
+            artist_id = (track.get("artists") or [{}])[0].get("id")
+            if artist_id:
+                counts = liked_cache.setdefault("artist_counts", {})
+                counts[artist_id] = counts.get(artist_id, 0) + 1
 
         if hit_stop or not page.get("next"):
             # Either caught up to previously-verified territory, or reached
@@ -363,15 +374,19 @@ def _fetch_album_tracks_batch(sp: spotipy.Spotify, album_ids: list[str], market:
     return tracks_by_album
 
 
-def _locked_keys_for_batch(sp: spotipy.Spotify, album_ids: list[str], market: str) -> dict:
+def _locked_keys_for_batch(sp: spotipy.Spotify, album_ids: list[str], market: str, full_market: str = None) -> dict:
     """Return {album_id: (all_track_items, locked_track_keys)} for a batch of album ids.
 
     Fetches the market-scoped listing directly (so Track Relinking already
     resolves any swapped-in regional track) and diffs it against the
     unrestricted listing by _track_key() rather than by ID - see _track_key()
     for why raw-ID comparison produces false positives.
+
+    `full_market` is the country to read the full listing from. An app-only
+    client needs one (without a user, no market means nothing is available);
+    a logged-in user's client doesn't.
     """
-    unrestricted = _fetch_album_tracks_batch(sp, album_ids)
+    unrestricted = _fetch_album_tracks_batch(sp, album_ids, market=full_market)
     time.sleep(REQUEST_PAUSE_SECONDS)
     restricted = _fetch_album_tracks_batch(sp, album_ids, market=market)
 
@@ -393,6 +408,7 @@ def _empty_cache() -> dict:
             "album_ids": [],
             "in_progress_offset": 0,  # resume point for an interrupted walk, separate from newest_seen_track_id
             "in_progress_top_track_id": None,  # the top-of-list track id when the in-progress walk began
+            "artist_counts": {},  # artist_id -> number of liked songs
         },
         "playlists": {},  # playlist_id -> {"snapshot_id": ..., "album_ids": [...]}
         "albums_meta": {},  # album_id -> {"artist": ..., "album": ...}

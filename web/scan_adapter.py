@@ -34,8 +34,11 @@ everything saved from the previous attempt.
 import os
 import time
 
+import requests
 from spotipy.exceptions import SpotifyException
+from spotipy.oauth2 import SpotifyOauthError
 
+from album_downloader import get_spotify_client
 from sync_missing import (
     ALBUMS_BATCH_SIZE,
     REQUEST_PAUSE_SECONDS,
@@ -48,10 +51,12 @@ from sync_missing import (
     _save_cache,
     _track_key,
 )
-from web import catalog_cache
+from web import artist_suggestions, catalog_cache
 from web.jobs import Job, create_scan_job
 from web.sessions import Session, get_session
 from web.spotify_auth import get_authenticated_client
+
+_SPOTIFY_FAILURES = (SpotifyException, SpotifyOauthError, requests.RequestException)
 
 WEB_CACHE_DIR = os.path.join(os.path.dirname(__file__), ".web_scan_cache")
 
@@ -69,7 +74,7 @@ def _get_spotify_user_id(session: Session, sp) -> str:
     return session.spotify_user_id
 
 
-def _wrap_call_counter(sp) -> dict:
+def _wrap_call_counter(sp, counter: dict | None = None) -> dict:
     """Monkeypatch this sp instance to count every real Spotify HTTP request it
     makes. Every spotipy public method (playlist_items, albums, next, ...)
     funnels through _internal_call for the actual request, so patching it
@@ -78,7 +83,7 @@ def _wrap_call_counter(sp) -> dict:
     Backend-only visibility: printed to the server console at the end of
     process_scan_job, never surfaced to the friend via job.progress/results.
     """
-    counter = {"count": 0}
+    counter = counter if counter is not None else {"count": 0}
     original_internal_call = sp._internal_call
 
     def counting_internal_call(*args, **kwargs):
@@ -124,6 +129,78 @@ def _build_sync_queue(cache: dict, locked_tracks_by_album: dict, album_ids) -> l
                 existing["cover_url"] = meta.get("cover_url")
 
     return list(by_key.values())
+
+
+def _check_batch(sp, album_ids: list[str], market: str, full_market: str | None = None) -> dict:
+    """Look up which tracks of up to ALBUMS_BATCH_SIZE albums are locked in
+    `market`, and remember the answer in the shared catalog cache."""
+    locked_by_album = _locked_keys_for_batch(sp, album_ids, market, full_market)
+    entries = {
+        album_id: [
+            {"track_number": track["track_number"], "name": track["name"]}
+            for track in all_items
+            if _track_key(track) in locked_keys
+        ]
+        for album_id, (all_items, locked_keys) in locked_by_album.items()
+    }
+    catalog_cache.set_lock_statuses(entries, market)
+    return entries
+
+
+def _suggest_albums(cache: dict, library_ids, job: Job, call_counter: dict) -> tuple[list[dict], bool]:
+    """Albums by the friend's favorite artists that aren't in their library and
+    are locked in their market - which is often why they aren't in it, since
+    Spotify won't show or save them there. See web/artist_suggestions.py.
+
+    Returns (result entries marked "suggested", whether the search finished).
+    Never raises for a Spotify or network failure: the library results it
+    adds to are already complete, and must not be lost over an extra.
+    """
+    artist_ids = artist_suggestions.favorite_artists(cache)
+    catalog_market = artist_suggestions.catalog_market(job.market)
+    # App-only client on purpose: with a user's token Spotify ignores `market`
+    # and lists only what that user's own country has.
+    sp = get_spotify_client()
+    _wrap_call_counter(sp, call_counter)
+    albums: dict[str, dict] = {}
+    complete = True
+
+    try:
+        for i, artist_id in enumerate(artist_ids, start=1):
+            job.progress = f"Looking for other albums by your artists ({i}/{len(artist_ids)})..."
+            discography = catalog_cache.get_artist_albums(artist_id, catalog_market)
+            if discography is None:
+                try:
+                    discography = artist_suggestions.fetch_discography(sp, artist_id, catalog_market)
+                except SpotifyException as exc:
+                    if exc.http_status != 404:
+                        raise
+                    discography = []  # the artist's page is gone; don't let it block the rest
+                catalog_cache.set_artist_albums(artist_id, catalog_market, discography)
+                time.sleep(REQUEST_PAUSE_SECONDS)
+            albums.update((album["id"], album) for album in discography)
+    except _SPOTIFY_FAILURES as exc:
+        print(f"[scan_adapter] artist album lookup stopped early: {exc}", flush=True)
+        complete = False
+
+    albums = artist_suggestions.not_in_library(albums, cache, library_ids)
+    locked = catalog_cache.get_lock_statuses(albums, job.market)
+    pending = [album_id for album_id in albums if album_id not in locked] if complete else []
+    try:
+        for batch_ids in _chunked(pending, ALBUMS_BATCH_SIZE):
+            locked.update(_check_batch(sp, batch_ids, job.market, catalog_market))
+            job.progress = f"Checking other albums by your artists ({len(locked)}/{len(albums)})..."
+            time.sleep(REQUEST_PAUSE_SECONDS)
+    except _SPOTIFY_FAILURES as exc:
+        print(f"[scan_adapter] artist album check stopped early: {exc}", flush=True)
+        complete = False
+
+    blocked = [
+        album_id for album_id, album in albums.items()
+        if artist_suggestions.is_blocked(album, locked.get(album_id) or [])
+    ]
+    queue = _build_sync_queue({"albums_meta": albums}, locked, blocked)
+    return [{**entry, "suggested": True} for entry in queue], complete
 
 
 def _mark_rate_limited(job: Job, exc: SpotifyException, stage: str, cache: dict, cache_path: str) -> None:
@@ -198,25 +275,10 @@ def process_scan_job(job: Job) -> None:
 
         try:
             for batch_ids in _chunked(pending_ids, ALBUMS_BATCH_SIZE):
-                locked_by_album = _locked_keys_for_batch(sp, batch_ids, job.market)
-
-                fresh_entries = {}
-                for album_id in batch_ids:
-                    meta = cache["albums_meta"].get(album_id, {"artist": "Unknown", "album": "Unknown", "cover_url": None})
-                    checked += 1
-                    job.progress = f"Checking {checked}/{total}: {meta['artist']} - {meta['album']}"
-
-                    all_items, locked_keys = locked_by_album[album_id]
-                    locked_tracks = [
-                        {"track_number": track["track_number"], "name": track["name"]}
-                        for track in all_items
-                        if _track_key(track) in locked_keys
-                    ]
-                    locked_tracks_by_album[album_id] = locked_tracks
-                    fresh_entries[album_id] = locked_tracks
-
-                catalog_cache.set_lock_statuses(fresh_entries, job.market)
-                _save_cache(cache, cache_path)
+                locked_tracks_by_album.update(_check_batch(sp, batch_ids, job.market))
+                checked += len(batch_ids)
+                meta = cache["albums_meta"].get(batch_ids[-1], {"artist": "Unknown", "album": "Unknown"})
+                job.progress = f"Checking {checked}/{total}: {meta['artist']} - {meta['album']}"
                 time.sleep(REQUEST_PAUSE_SECONDS)
 
         except SpotifyException as exc:
@@ -226,7 +288,16 @@ def process_scan_job(job: Job) -> None:
             return
 
         job.results = _build_sync_queue(cache, locked_tracks_by_album, all_album_ids)
-        job.progress = f"Scan complete - {total} album(s) checked, {len(job.results)} with missing tracks."
+        summary = f"{total} album(s) checked, {len(job.results)} with missing tracks."
+
+        # An extra on top of a finished scan, so a failure here delivers what
+        # was found instead of holding the library results back. Everything
+        # looked up is cached, so scanning again picks up from here.
+        suggested, complete = _suggest_albums(cache, all_album_ids, job, call_counter)
+        job.results += suggested
+        if not complete:
+            summary += " The search for other albums by your artists was cut short by Spotify - scan again later for the rest."
+        job.progress = summary
 
     finally:
         # Backend-only diagnostic - never sent to the frontend. Prints on
