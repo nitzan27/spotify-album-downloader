@@ -31,7 +31,7 @@ YOUTUBE_COOKIES_FROM_BROWSER=firefox                       # optional, own compu
 YOUTUBE_COOKIES_PATH=...                                   # optional - see the YouTube cookies note below
 ```
 
-Free credentials from https://developer.spotify.com/dashboard. `python -m unittest discover tests` covers the matching rules (no dependencies needed); the rest of the Python code has no tests, linter, or build step. The frontend has `npm run build` (type-check + bundle) and `npm run lint` (oxlint) in `web/frontend/`.
+Free credentials from https://developer.spotify.com/dashboard. `python -m unittest discover tests` covers the matching rules (no dependencies needed) and the scan's artist suggestions (skipped unless `requirements.txt` is installed); the rest of the Python code has no tests, linter, or build step. The frontend has `npm run build` (type-check + bundle) and `npm run lint` (oxlint) in `web/frontend/`.
 
 The CLI writes to `BASE_MUSIC_PATH`, a hardcoded Windows path at the top of `album_downloader.py` - change it before running on another machine. The web app doesn't use it (it passes its own `dest_root`).
 
