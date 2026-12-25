@@ -1,0 +1,45 @@
+# Spotify album downloader
+
+Finds tracks in your Spotify library that are unavailable in your country, and builds per-album folders of tagged mp3 files.
+
+| Part | What it does |
+| --- | --- |
+| `sync_missing.py` | Scans your saved albums, liked songs and playlists for tracks unavailable in your market, and writes `sync_queue.json` |
+| `album_downloader.py` | Takes an artist and album, reads the tracklist and cover from Spotify (or MusicBrainz), finds matching audio, and tags it |
+| `web/` | A small web app for a private group of friends, with both features |
+
+## Setup
+
+You need Python 3.12, [ffmpeg](https://ffmpeg.org/) on your PATH, and an app from the [Spotify developer dashboard](https://developer.spotify.com/dashboard) (the app owner needs Spotify Premium).
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+```
+
+Create a `.env` file:
+
+```
+SPOTIFY_CLIENT_ID=...
+SPOTIFY_CLIENT_SECRET=...
+SPOTIFY_REDIRECT_URI=http://127.0.0.1:8080/callback
+SPOTIFY_WEB_REDIRECT_URI=http://127.0.0.1:8000/callback
+```
+
+Register both redirect URIs in the Spotify dashboard. The first is for `sync_missing.py`, the second for the web app. Then set `BASE_MUSIC_PATH` at the top of `album_downloader.py` to your music folder.
+
+## Use
+
+```
+python sync_missing.py                        # scan, and save the list to sync_queue.json
+python album_downloader.py sync_queue.json    # download every album in the list
+python album_downloader.py                    # download one album, by prompt
+```
+
+The scan's default market is Israel (`DEFAULT_MARKET` in `sync_missing.py`). To run the web app, see [`web/CLAUDE.md`](web/CLAUDE.md).
+
+## Before you use it
+
+Matching is automatic and can pick the wrong recording, so check the results. Downloading from YouTube without permission is against its terms, and a song being blocked in your country doesn't give you the right to copy it. You are responsible for how you use this.
+
+More detail on how it works: [`CLAUDE.md`](CLAUDE.md).
