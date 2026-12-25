@@ -62,6 +62,8 @@ class Job:
     # download-only
     artist: Optional[str] = None
     album: Optional[str] = None
+    album_ids: Optional[list[str]] = None
+    only_titles: Optional[list[str]] = None
     zip_path: Optional[str] = None
     # Both populated only once status == "done"; empty (not None) lists mean
     # every/no track succeeded respectively, so the frontend can check
@@ -116,8 +118,20 @@ def set_scan_worker(fn: Callable[[Job], None]) -> None:
     _scan_worker_fn = fn
 
 
-def create_download_job(artist: str, album: str) -> Job:
-    job = Job(id=str(uuid.uuid4()), job_type="download", artist=artist, album=album)
+def create_download_job(
+    artist: str,
+    album: str,
+    album_ids: Optional[list[str]] = None,
+    only_titles: Optional[list[str]] = None,
+) -> Job:
+    job = Job(
+        id=str(uuid.uuid4()),
+        job_type="download",
+        artist=artist,
+        album=album,
+        album_ids=album_ids,
+        only_titles=only_titles,
+    )
     JOBS[job.id] = job
     _download_queue.put_nowait(job.id)
     return job

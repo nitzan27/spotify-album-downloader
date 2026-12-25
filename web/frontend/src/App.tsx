@@ -103,8 +103,13 @@ function App() {
   const handleRetryJob = async (oldJob: TrackedJob) => {
     setJobs((prev) => prev.filter((job) => job.id !== oldJob.id))
     try {
-      const { job_id } = await submitJob({ artist: oldJob.artist, album: oldJob.album })
-      addJob({ id: job_id, label: oldJob.label, artist: oldJob.artist, album: oldJob.album, createdAt: Date.now() })
+      const { job_id } = await submitJob({
+        artist: oldJob.artist,
+        album: oldJob.album,
+        album_ids: oldJob.albumIds,
+        only_titles: oldJob.onlyTitles,
+      })
+      addJob({ ...oldJob, id: job_id, createdAt: Date.now() })
     } catch (err) {
       setToastMessage(`Retry failed: ${(err as Error).message}`)
     }

@@ -79,7 +79,7 @@ from album_downloader import (
     SPOTIFY_CLIENT_SECRET,
     AlbumDownloadError,
     SpotifyLookupError,
-    download_album,
+    download_queue_entry,
     sanitize_filename,
 )
 
@@ -442,9 +442,8 @@ def _build_sync_queue(cache: dict, album_ids) -> list[dict]:
     an identical displayed name) - each such id is already deduplicated at
     the id level (album_ids is a set), but two *different* ids sharing a
     display name would otherwise show up as visually duplicate rows in the
-    UI. download_album() looks the album up by name at download time anyway,
-    not by whichever id flagged it, so merging every id's missing_titles
-    into one entry per display name loses nothing and matches what a friend
+    UI. The entry keeps every merged id in `album_ids`, which is what
+    download_album() fetches, so one entry per display name loses nothing and matches what a friend
     actually wants to see: one row per album they'd recognize, not one per
     Spotify catalog quirk.
     """
@@ -471,9 +470,11 @@ def _build_sync_queue(cache: dict, album_ids) -> list[dict]:
         if existing is None:
             by_key[key] = {
                 "artist": artist, "album": album_name, "missing_titles": missing_titles,
+                "album_ids": [album_id],
                 "cover_url": meta.get("cover_url"),
             }
         else:
+            existing["album_ids"].append(album_id)
             for title in missing_titles:
                 if title not in existing["missing_titles"]:
                     existing["missing_titles"].append(title)
@@ -492,10 +493,9 @@ def scan_region_locked_albums(sp: spotipy.Spotify, market: str = DEFAULT_MARKET)
     re-run of an already-scanned, mostly-unchanged library costs very little.
 
     Returns a sync queue: a list of
-        {"artist": str, "album": str, "missing_titles": list[str], "cover_url": str | None}
+        {"artist": str, "album": str, "missing_titles": list[str], "album_ids": list[str], "cover_url": str | None}
     one entry per album that has at least one region-locked track missing
-    from BASE_MUSIC_PATH. Each entry unpacks directly into download_album():
-        download_album(entry["artist"], entry["album"])
+    from BASE_MUSIC_PATH. download_queue_entry(entry) downloads one.
     """
     cache = _load_cache()
     lock_status = cache["album_lock_status"]
@@ -590,7 +590,7 @@ def sync_missing_region_locked_tracks(market: str = DEFAULT_MARKET, auto_downloa
         for entry in sync_queue:
             print(f"\n[Info] Downloading '{entry['album']}' by '{entry['artist']}'...")
             try:
-                download_album(entry["artist"], entry["album"])
+                download_queue_entry(entry)
             except (AlbumDownloadError, SpotifyLookupError) as exc:
                 print(f"[Error] {exc}")
                 continue

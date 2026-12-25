@@ -1,32 +1,17 @@
-# React + TypeScript + Vite
+# Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React + TypeScript + Vite single-page app for the web version of the album downloader. FastAPI (`web/app.py`) serves the built `dist/` in production.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```
+npm install
+npm run dev      # dev server on http://127.0.0.1:5173, proxies API routes to :8000
+npm run build    # type-check (tsc -b) and bundle into dist/
+npm run lint     # oxlint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+- Run `npm run build` once before starting the backend: it won't start without `dist/assets`.
+- `npm run dev` needs the backend on port 8000: `uvicorn web.app:app --reload --port 8000`, from the repo root.
+- Open `http://127.0.0.1:5173`, not `localhost`, or Spotify login won't complete.
+- `dist/` isn't committed; the Dockerfile builds it on every deploy.
+
+Architecture and component notes are in [`web/CLAUDE.md`](../CLAUDE.md).

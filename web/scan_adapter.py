@@ -112,9 +112,11 @@ def _build_sync_queue(cache: dict, locked_tracks_by_album: dict, album_ids) -> l
         if existing is None:
             by_key[key] = {
                 "artist": meta["artist"], "album": meta["album"], "missing_titles": missing_titles,
+                "album_ids": [album_id],
                 "cover_url": meta.get("cover_url"),
             }
         else:
+            existing["album_ids"].append(album_id)
             for title in missing_titles:
                 if title not in existing["missing_titles"]:
                     existing["missing_titles"].append(title)

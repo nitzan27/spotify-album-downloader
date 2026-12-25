@@ -4,8 +4,8 @@ Run locally with: uvicorn web.app:app --reload --port 8000
 Run in production with a single worker (job state is in-process memory):
     uvicorn web.app:app --host 0.0.0.0 --port $PORT --workers 1
 
-No login gate - access control is just not sharing the URL with anyone
-but the intended friends. See web/CLAUDE.md for the trade-off this implies.
+Access to the whole site is behind one shared password - see
+web/site_access.py.
 """
 
 import asyncio
@@ -22,6 +22,7 @@ from spotipy.oauth2 import SpotifyOauthError
 from web import jobs, sessions
 from web.downloader_adapter import process_job, remove_job_files
 from web.scan_adapter import process_scan_job, resume_scan_job
+from web.site_access import is_https, require_site_password
 from web.spotify_auth import finish_login, get_authenticated_client, start_login
 
 # The React/TS SPA build (web/frontend/, built via `npm run build`) - built
@@ -53,6 +54,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(lifespan=lifespan)
+app.middleware("http")(require_site_password)
 app.mount("/assets", StaticFiles(directory=os.path.join(FRONTEND_DIST, "assets")), name="assets")
 
 
@@ -156,8 +158,8 @@ def youtube_test(video_id: str = "dQw4w9WgXcQ"):
         "no_warnings": False,
         "logger": _CaptureLogger(),
         "extractor_args": youtube_source["extractor_args"],
-        "js_runtimes": {"node": {}},
-        "cookiefile": ad._yt_dlp_cookiefile_path(youtube_source["cookiefile_env_var"]),
+        "js_runtimes": ad.JS_RUNTIMES,
+        **ad.youtube_cookie_opts(),
     }
 
     try:
@@ -186,7 +188,7 @@ def _set_session_cookie(response: Response, request: Request, session_id: str) -
         # Only assert `secure` when actually served over HTTPS (Render's
         # deployed URL) - otherwise local http://127.0.0.1 dev breaks, since
         # browsers won't send a `secure` cookie back over plain HTTP.
-        secure=request.url.scheme == "https",
+        secure=is_https(request),
         max_age=sessions.SESSION_TTL_SECONDS,
     )
 
@@ -194,6 +196,10 @@ def _set_session_cookie(response: Response, request: Request, session_id: str) -
 class NewJobRequest(BaseModel):
     artist: str
     album: str
+    # From a scan result; absent for a manually typed album. See
+    # album_downloader.download_album() for what each one does.
+    album_ids: Optional[list[str]] = None
+    only_titles: Optional[list[str]] = None
 
 
 @router.get("/")
@@ -323,7 +329,7 @@ def submit_job(payload: NewJobRequest):
     album = payload.album.strip()
     if not artist or not album:
         raise HTTPException(status_code=400, detail="Artist and album are required.")
-    job = jobs.create_download_job(artist, album)
+    job = jobs.create_download_job(artist, album, payload.album_ids, payload.only_titles)
     return {"job_id": job.id}
 
 
@@ -337,7 +343,7 @@ def submit_jobs_batch(payload: BatchJobRequest):
         raise HTTPException(status_code=400, detail="No albums provided.")
     # No cap on batch size: jobs.DOWNLOAD_WORKER_COUNT already bounds how many
     # of these actually download concurrently - queuing 300 jobs here just
-    # means 298 of them sit in the queue behind the first 2, not that 300
+    # means 299 of them sit in the queue behind the first, not that 300
     # downloads happen at once. A request-size cap here would only reject a
     # big "download selected" from a scan for no real protective reason.
     job_ids = []
@@ -346,7 +352,7 @@ def submit_jobs_batch(payload: BatchJobRequest):
         album = entry.album.strip()
         if not artist or not album:
             raise HTTPException(status_code=400, detail="Artist and album are required for every entry.")
-        job_ids.append(jobs.create_download_job(artist, album).id)
+        job_ids.append(jobs.create_download_job(artist, album, entry.album_ids, entry.only_titles).id)
     return {"job_ids": job_ids}
 
 

@@ -8,6 +8,9 @@ export interface TrackedJob {
   label: string
   artist: string
   album: string
+  // Kept so Retry repeats the same request - see NewJobRequest in api.ts.
+  albumIds?: string[]
+  onlyTitles?: string[]
   createdAt: number
 }
 

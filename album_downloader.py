@@ -22,7 +22,6 @@ Setup
    (or hardcode them in the CONFIGURATION section below).
 """
 
-import difflib
 import glob
 import json
 import os
@@ -42,6 +41,8 @@ from dotenv import load_dotenv
 from mutagen.id3 import ID3, ID3NoHeaderError, TIT2, TPE1, TALB, TRCK, APIC
 from spotipy.exceptions import SpotifyException
 from spotipy.oauth2 import SpotifyClientCredentials
+
+from track_matching import pick_album, pick_match
 
 load_dotenv()
 
@@ -67,6 +68,16 @@ SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "")
 # on AlbumDownloadResult for how a stale/expired cookie file is surfaced
 # once it stops working, rather than failing silently forever.
 YOUTUBE_COOKIES_PATH_ENV_VAR = "YOUTUBE_COOKIES_PATH"
+
+# Optional, for running on your own computer: a browser name (e.g. "firefox")
+# whose existing YouTube login yt-dlp reads directly, with nothing to export.
+YOUTUBE_COOKIES_FROM_BROWSER = os.environ.get("YOUTUBE_COOKIES_FROM_BROWSER", "").strip().lower()
+
+# Where the PO-token sidecar listens, if there is one - see _AUDIO_SOURCES.
+POT_PROVIDER_URL = os.environ.get("POT_PROVIDER_URL", "").strip()
+
+# yt-dlp needs a JavaScript engine for YouTube; it uses whichever is installed.
+JS_RUNTIMES = {"deno": {}, "node": {}}
 
 
 class SpotifyLookupError(Exception):
@@ -121,7 +132,7 @@ def _default_progress_callback(event: str, **data) -> None:
     elif event == "output_folder":
         print(f"[Info] Output folder: {data['dest_folder']}")
     elif event == "track_start":
-        print(f"[{data['track_number']}/{data['total']}] Downloading: {data['title']}...")
+        print(f"[{data['position']}/{data['total']}] Downloading: {data['title']}...")
     elif event == "track_done":
         if data["success"]:
             print(f"[Success] Tagged {data['filename']} (via {data['source']})")
@@ -203,17 +214,18 @@ def _search_spotify_album(sp: spotipy.Spotify, artist_name: str, album_name: str
     availability - e.g. My Bloody Valentine's "Loveless" returns 0 results
     for market="US"/"IL"/no-market but 1 for market="GB", even though the
     album's tracks are fully fetchable/playable under market="US" once its
-    id is known. Returns (album, market) for the first market that finds a
-    hit, or (None, None) if every fallback market comes back empty."""
+    id is known. Returns (album, market) for the first market with a result
+    that is really this album (see track_matching.pick_album), or (None, None) if every fallback market comes back empty."""
     query = f"album:{album_name} artist:{artist_name}"
     for market in _SEARCH_MARKET_FALLBACKS:
         try:
-            results = sp.search(q=query, type="album", limit=1, market=market)
+            results = sp.search(q=query, type="album", limit=5, market=market)
         except SpotifyException as exc:
             raise _spotify_lookup_error(exc) from exc
         items = results.get("albums", {}).get("items", [])
-        if items:
-            return items[0], market
+        album = pick_album(items, artist_name, album_name)
+        if album:
+            return album, market
     return None, None
 
 
@@ -316,18 +328,53 @@ def fetch_album_metadata(
     except SpotifyException as exc:
         raise _spotify_lookup_error(exc) from exc
 
-    total_tracks = len(raw_tracks)
-    tracklist = [
+    return real_artist, real_album_name, cover_url, _spotify_tracklist(raw_tracks)
+
+
+def _spotify_tracklist(raw_tracks: list[dict]) -> list[dict]:
+    return [
         {
             "track_number": track["track_number"],
             "title": track["name"],
-            "total_tracks": total_tracks,
+            # The performer to search for: differs from the album artist on
+            # compilations ("Various Artists").
+            "artist": track["artists"][0]["name"] if track.get("artists") else None,
+            "total_tracks": len(raw_tracks),
             "duration_ms": track.get("duration_ms"),
         }
         for track in raw_tracks
     ]
 
-    return real_artist, real_album_name, cover_url, tracklist
+
+def _title_key(title: str) -> str:
+    return sanitize_filename(title).lower()
+
+
+def fetch_album_metadata_by_ids(sp: spotipy.Spotify, album_ids: list[str]):
+    """Same return shape as fetch_album_metadata(), for albums a scan already
+    identified - no search, so no chance of landing on another album. Several
+    ids are editions of one album under the same name (see
+    sync_missing._build_sync_queue); their tracklists are merged by title."""
+    result, tracklist, seen = None, [], set()
+    try:
+        for album_id in album_ids:
+            # No market: a market would relink or drop the very tracks that
+            # are locked there, and the scan's titles come from this listing.
+            album = sp.album(album_id)
+            page = album["tracks"]
+            raw_tracks = list(page["items"])
+            while page.get("next"):
+                page = sp.next(page)
+                raw_tracks.extend(page["items"])
+            if result is None:
+                cover_url = album["images"][0]["url"] if album.get("images") else None
+                result = album["artists"][0]["name"], album["name"], cover_url
+            tracks = [t for t in _spotify_tracklist(raw_tracks) if _title_key(t["title"]) not in seen]
+            seen.update(_title_key(t["title"]) for t in tracks)
+            tracklist.extend(tracks)
+    except SpotifyException as exc:
+        raise _spotify_lookup_error(exc) from exc
+    return (*result, tracklist)
 
 
 def download_cover_image(cover_url: str, dest_folder: str) -> str | None:
@@ -360,42 +407,16 @@ def download_cover_image(cover_url: str, dest_folder: str) -> str | None:
     return cover_path
 
 
-# Raised from 5 - title-filtering (see _filter_candidates_by_title) can now
-# remove several of the top results (official audio, official video, a live
-# performance, a lyric video, a remix - a realistic spread for a popular
-# track) before duration is even considered, so the candidate pool needs more
-# headroom than before. Cheap to raise: YouTube/SoundCloud's count is just
-# the search-prefix number (still one request), and Mail.ru already
-# over-fetches its entire result set server-side regardless (see
-# _search_entries) and only trims client-side, so this is free there.
+# Headroom for the matching rules in track_matching.py, which reject several of
+# the top results (live, remix, lyric video...) for a popular track. Cheap: it's
+# one search request on YouTube/SoundCloud whatever the count, and Mail.ru
+# returns everything regardless (see _search_entries).
 _SEARCH_CANDIDATES = 8
-# Widened from (15s, 12%) - that was rejecting plausible matches too often
-# (e.g. a slightly different edit/remaster a few seconds off). Still tight
-# enough to reject a genuinely wrong result (a mix, full album, etc.) - a
-# 3-minute track now tolerates +/-36s instead of +/-21.6s.
-_MIN_DURATION_TOLERANCE_SECONDS = 25
-_DURATION_TOLERANCE_RATIO = 0.20
-# Below _title_similarity()'s own docstring for the empirical grounding.
-# Deliberately loose (not e.g. 0.65+): this is a defense-in-depth layer, not
-# the sole gate - a wrong-song candidate that clears this still has to
-# separately clear the unchanged duration check to win, and requiring both to
-# coincidentally align is a much smaller intersection than either check
-# alone. Going stricter risks rejecting legitimately-but-messily-titled
-# correct results (translated titles, alternate romanizations, punctuation
-# differences) - not worth it given tightening the duration tolerance
-# earlier already caused real over-rejection problems.
-_MIN_TITLE_SIMILARITY = 0.5
 
 
 class TrackNotFoundError(Exception):
-    """Raised when no search result plausibly matches the Spotify track on
-    any source (YouTube, then SoundCloud, then Mail.ru Music) - either
-    because no result's title looks like the same song (a live version,
-    remix, cover, or an unrelated track - see _filter_candidates_by_title),
-    or because no title-plausible result's duration is close enough (see
-    _pick_best_duration_match) - e.g. the track isn't really uploaded as a
-    standalone song, so the top hits are something unrelated (a mix, full
-    album, etc.)."""
+    """Raised when no search result on any source (YouTube, then SoundCloud,
+    then Mail.ru Music) is the wanted track - see track_matching.pick_match()."""
 
 
 class AlbumDownloadError(Exception):
@@ -529,112 +550,6 @@ def _cookies_stale(failed_tracks: list[dict]) -> bool:
     return any(_YOUTUBE_BOT_CHECK_SIGNATURE in t["reason"] for t in failed_tracks)
 
 
-def _pick_best_duration_match(entries: list[dict], expected_duration_sec: float) -> Optional[dict]:
-    """Return the candidate entry whose duration is closest to expected_duration_sec,
-    but only if it's within tolerance - otherwise None (no plausible match)."""
-    tolerance = max(_MIN_DURATION_TOLERANCE_SECONDS, _DURATION_TOLERANCE_RATIO * expected_duration_sec)
-    candidates = [e for e in entries if e.get("duration") is not None]
-    if not candidates:
-        return None
-    best = min(candidates, key=lambda e: abs(e["duration"] - expected_duration_sec))
-    if abs(best["duration"] - expected_duration_sec) <= tolerance:
-        return best
-    return None
-
-
-_TITLE_BRACKETED_RE = re.compile(r"[\(\[][^)\]]*[\)\]]")
-_TITLE_FEAT_RE = re.compile(r"\b(feat\.?|ft\.?|featuring)\b.*$", re.IGNORECASE)
-_TITLE_PUNCTUATION_RE = re.compile(r"[^\w\s]")
-_TITLE_WHITESPACE_RE = re.compile(r"\s+")
-
-
-def _normalize_title(text: str) -> str:
-    """Lowercase, strip bracketed noise ("(Official Video)", "[HD]") and a
-    trailing feat./ft. credit, then punctuation - all for comparing a search
-    result's messy title against Spotify's clean one. Punctuation becomes a
-    space, not nothing, so e.g. "Anti-Hero" doesn't collapse into the single
-    token "antihero" and silently stop matching "Anti Hero"-style variants."""
-    text = _TITLE_BRACKETED_RE.sub(" ", text)
-    text = _TITLE_FEAT_RE.sub(" ", text)
-    text = _TITLE_PUNCTUATION_RE.sub(" ", text)
-    return _TITLE_WHITESPACE_RE.sub(" ", text).strip().lower()
-
-
-def _title_similarity(candidate_title: str, artist: str, target_title: str) -> float:
-    """0.0-1.0 text-similarity score between a search result's title and the
-    Spotify track it's supposed to be. Takes the max against both the bare
-    target title and "artist target_title" combined, since a candidate title
-    is often "Artist - Song (Official Video)" while Spotify's own title is
-    just "Song" - comparing against title-alone already scores well for most
-    real results, but adding the artist-prefixed comparison gives short
-    titles with long channel-name/tag noise more room to still match."""
-    candidate_norm = _normalize_title(candidate_title)
-    title_norm = _normalize_title(target_title)
-    artist_title_norm = _normalize_title(f"{artist} {target_title}")
-    return max(
-        difflib.SequenceMatcher(None, candidate_norm, title_norm).ratio(),
-        difflib.SequenceMatcher(None, candidate_norm, artist_title_norm).ratio(),
-    )
-
-
-# Deliberately excludes words that are routinely part of legitimate official
-# titles - "edit"/"mix" ("Radio Edit", "Extended Mix", "Original Mix" are
-# literal official track names, especially in dance/electronic catalogs),
-# "remaster"/"remastered" (a legitimate reissue of the same song, not an
-# alternate version), "version"/"demo"/"session" (too generic/ambiguous on
-# their own). Including any of those would reject correct results constantly.
-# "midi"/"recreation"/"practice" added after a real case (Geese - "Cowboy
-# Nudes") where every legitimately-labeled cover/live candidate was correctly
-# rejected, but a fan-made "(midi recreation)" and a "[low range practice]"
-# upload both scored a near-perfect title-similarity AND an in-tolerance
-# duration match, so one of them won and got silently delivered as if it
-# were the real studio track - a worse outcome than a clean failure. None of
-# these three words plausibly appears in a real official single/song title.
-_UNWANTED_MARKER_KEYWORDS = re.compile(
-    r"\b("
-    r"live|remix|cover|acoustic|instrumental|karaoke|tribute|unplugged|"
-    r"acapella|a cappella|mashup|medley|sped up|slowed|nightcore|"
-    r"type beat|backing track|midi|recreation|practice"
-    r")\b",
-    re.IGNORECASE,
-)
-
-
-def _has_unwanted_marker(candidate_title: str, target_title: str) -> bool:
-    """True if candidate_title has a live/remix/cover/etc. marker word that
-    target_title doesn't also have. The symmetry check matters: a track
-    genuinely titled e.g. "Live and Let Die", or one whose canonical Spotify
-    release actually is a live/acoustic recording, carries that same marker
-    word in its own title, so it's correctly never rejected - only a
-    candidate that introduces a marker the real track doesn't have gets
-    excluded."""
-    candidate_markers = set(m.lower() for m in _UNWANTED_MARKER_KEYWORDS.findall(candidate_title))
-    if not candidate_markers:
-        return False
-    target_markers = set(m.lower() for m in _UNWANTED_MARKER_KEYWORDS.findall(target_title))
-    return bool(candidate_markers - target_markers)
-
-
-def _filter_candidates_by_title(entries: list[dict], artist: str, target_title: str) -> list[dict]:
-    """Pre-filter search entries to ones whose title plausibly matches the
-    target track, before duration is ever considered (see
-    _download_from_source). An entry with no title at all passes through
-    unfiltered - fail-open on missing data, same as _pick_best_duration_match
-    only filtering entries that actually have a duration."""
-    filtered = []
-    for entry in entries:
-        candidate_title = entry.get("title")
-        if not candidate_title:
-            filtered.append(entry)
-            continue
-        if _has_unwanted_marker(candidate_title, target_title):
-            continue
-        if _title_similarity(candidate_title, artist, target_title) < _MIN_TITLE_SIMILARITY:
-            continue
-        filtered.append(entry)
-    return filtered
-
-
 def _youtube_download_target(entry: dict) -> str:
     # Flat search entries already carry the full watch URL in "url" - fall
     # back to reconstructing it from "id" defensively in case that ever changes.
@@ -684,7 +599,11 @@ _AUDIO_SOURCES = [
         # uploads over live performances etc. - not a SoundCloud/Mail.ru convention.
         "build_search_query": lambda artist, title: f"ytsearch{_SEARCH_CANDIDATES}:{artist} - {title} (Audio)",
         "download_target": _youtube_download_target,
-        "extractor_args": {
+        # Only where the PO-token sidecar runs (the Docker image sets
+        # POT_PROVIDER_URL). Anywhere else, e.g. on a home computer, yt-dlp's
+        # own maintained choice of clients is used: the pinned web client
+        # needs a token that nothing there can provide.
+        "extractor_args": {} if not POT_PROVIDER_URL else {
             # The web client's extraction path triggers YouTube's "Sign in to
             # confirm you're not a bot" check far more readily from datacenter
             # IPs (e.g. cloud hosts) than from residential ones. The Android/iOS
@@ -712,9 +631,8 @@ _AUDIO_SOURCES = [
             # reason; do not add android/ios back without also adding a token
             # provider for those specific client types.
             "youtube": {"player_client": ["web"]},
-            "youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4416"]},
+            "youtubepot-bgutilhttp": {"base_url": [POT_PROVIDER_URL]},
         },
-        "cookiefile_env_var": YOUTUBE_COOKIES_PATH_ENV_VAR,
     },
     {
         "label": "SoundCloud",
@@ -731,20 +649,29 @@ _AUDIO_SOURCES = [
 ]
 
 
-def _search_entries(search_query: str, cookiefile: Optional[str] = None) -> list[dict]:
-    """cookiefile is optional and only meaningful for YouTube - without it,
+def youtube_cookie_opts() -> dict:
+    """yt-dlp options for the configured YouTube login, if any. An exported
+    cookies.txt wins over reading the browser's."""
+    cookiefile = _yt_dlp_cookiefile_path(YOUTUBE_COOKIES_PATH_ENV_VAR)
+    if cookiefile:
+        return {"cookiefile": cookiefile}
+    if YOUTUBE_COOKIES_FROM_BROWSER:
+        return {"cookiesfrombrowser": (YOUTUBE_COOKIES_FROM_BROWSER,)}
+    return {}
+
+
+def _search_entries(search_query: str, cookie_opts: Optional[dict] = None) -> list[dict]:
+    """cookie_opts is optional and only meaningful for YouTube - without it,
     the search itself runs as an anonymous, logged-out request, which
     confirmed live can return literally zero results for an innocuous query
     that merely contains a word associated with adult content (e.g. a real
     song titled "Cowboy Nudes") even though the same query from a real,
     logged-in browser session surfaces the actual video fine - anonymous
     YouTube search appears to apply stricter content moderation than a
-    logged-in session does. Passing the same cookiefile the download step
-    already uses (see _yt_dlp_cookiefile_path) makes the search itself run
+    logged-in session does. Passing the same cookies the download step
+    already uses (see youtube_cookie_opts) makes the search itself run
     as that authenticated session instead."""
-    search_opts = {"extract_flat": "in_playlist", "quiet": True, "no_warnings": True}
-    if cookiefile:
-        search_opts["cookiefile"] = cookiefile
+    search_opts = {"extract_flat": "in_playlist", "quiet": True, "no_warnings": True, **(cookie_opts or {})}
     with yt_dlp.YoutubeDL(search_opts) as ydl:
         info = ydl.extract_info(search_query, download=False)
     entries = (info or {}).get("entries") or []
@@ -761,42 +688,18 @@ def _download_from_source(
     source: dict, artist: str, title: str, expected_duration_sec: Optional[float], file_path: str
 ) -> None:
     """Try a single source (SoundCloud, YouTube, or Mail.ru Music); raises on
-    any failure - no title-plausible candidate, no plausible duration match,
-    or a real yt-dlp download error - for the caller to catch and move on to
+    any failure - no matching candidate, or a real yt-dlp download error - for the caller to catch and move on to
     the next source."""
     search_query = source["build_search_query"](artist, title)
-    cookiefile = (
-        _yt_dlp_cookiefile_path(source["cookiefile_env_var"]) if source.get("cookiefile_env_var") else None
-    )
+    cookie_opts = youtube_cookie_opts() if source["label"] == "YouTube" else {}
 
-    download_target = search_query
-    if expected_duration_sec is not None:
-        entries = _search_entries(search_query, cookiefile=cookiefile)
-        if not entries:
-            raise TrackNotFoundError(f"no {source['label']} search results found")
-        title_filtered = _filter_candidates_by_title(entries, artist, title)
-        if not title_filtered:
-            # Deliberately not falling back to raw `entries` for a
-            # duration-only match here - that would defeat the whole point
-            # in exactly the case that matters most: if every top candidate
-            # is a live/remix/unrelated result, picking the closest-duration
-            # one among them reproduces the original bug this filter exists
-            # to fix. The multi-source loop in download_track_audio() is the
-            # correct escape valve for "this source had nothing good," not a
-            # silent per-source downgrade to the weaker check.
-            raise TrackNotFoundError(
-                f"no title-plausible {source['label']} result out of {len(entries)} candidates "
-                f"(all appeared to be live/remix/cover versions or a different song)"
-            )
-        best = _pick_best_duration_match(title_filtered, expected_duration_sec)
-        if best is None:
-            closest = min((e["duration"] for e in title_filtered if e.get("duration") is not None), default=None)
-            raise TrackNotFoundError(
-                f"no matching-length {source['label']} result "
-                f"(expected ~{expected_duration_sec:.0f}s, closest candidate was "
-                f"{'n/a' if closest is None else f'{closest:.0f}s'})"
-            )
-        download_target = source["download_target"](best)
+    entries = _search_entries(search_query, cookie_opts)
+    if not entries:
+        raise TrackNotFoundError(f"no {source['label']} search results found")
+    best, reason = pick_match(entries, artist, title, expected_duration_sec)
+    if best is None:
+        raise TrackNotFoundError(reason)
+    download_target = source["download_target"](best)
 
     # yt-dlp appends the real extension itself; strip our fixed ".mp3" for the template.
     output_template = file_path[:-len(".mp3")] + ".%(ext)s"
@@ -815,7 +718,7 @@ def _download_from_source(
         "quiet": True,
         "no_warnings": True,
         "extractor_args": source["extractor_args"],
-        "cookiefile": cookiefile,
+        **cookie_opts,
         # YouTube's web client format URLs are signature/n-parameter
         # obfuscated; solving that now requires both a JS runtime (node,
         # already installed for the bgutil sidecar - see the Dockerfile) and
@@ -829,7 +732,7 @@ def _download_from_source(
         # needs JS challenge-solving) and degrades to the same warning as
         # before this existed on a machine with no Node installed (e.g. the
         # CLI run outside Docker) - it doesn't hard-fail either way.
-        "js_runtimes": {"node": {}},
+        "js_runtimes": JS_RUNTIMES,
     }
 
     try:
@@ -857,18 +760,9 @@ def download_track_audio(
     (download_album() does, to populate AlbumDownloadResult.succeeded_tracks)
     don't have to guess.
 
-    If expected_duration_sec is known (from Spotify's track metadata), each
-    source's top handful of search results are first filtered to ones whose
-    title plausibly matches (rejecting live/remix/cover versions and
-    unrelated songs - see _filter_candidates_by_title), then the closest
-    in-tolerance one by duration is downloaded - rather than blindly
-    downloading the #1 hit, or picking whichever result merely has the
-    closest runtime regardless of whether it's actually the same song.
-    Without this, a track that isn't really uploaded as a standalone song
-    (or one whose top results are dominated by a live/remix version) can
-    silently download something wrong as if it were the real track. Only
-    raises TrackNotFoundError (aggregating every source's specific rejection
-    reason) once every source has been tried and failed.
+    Which search result counts as "the best match" is decided by
+    track_matching.pick_match(). Raises TrackNotFoundError (aggregating every
+    source's specific rejection reason) once every source has failed.
     """
     failure_reasons = []
     for source in _AUDIO_SOURCES:
@@ -922,6 +816,8 @@ def download_album(
     album_name: str,
     dest_root: str = BASE_MUSIC_PATH,
     progress_callback=_default_progress_callback,
+    album_ids: Optional[list[str]] = None,
+    only_titles: Optional[list[str]] = None,
 ) -> AlbumDownloadResult:
     """Main pipeline: fetch metadata, download tracks, tag them, all in one album folder.
 
@@ -929,7 +825,9 @@ def download_album(
     succeeded/failed). `dest_root` lets callers (e.g. a web backend) redirect
     output to a per-job temp directory instead of the hardcoded
     BASE_MUSIC_PATH. `progress_callback` lets callers observe progress
-    structurally instead of scraping stdout.
+    structurally instead of scraping stdout. `album_ids` (from a scan) skips
+    the by-name search, and `only_titles` limits the download to those tracks;
+    if none of them is on the album, the whole album is downloaded.
 
     Tracks are downloaded into a private staging directory first and only
     promoted to the real "<Artist> - <Album>" folder if at least one
@@ -940,9 +838,15 @@ def download_album(
     sp = get_spotify_client()
 
     progress_callback("fetching_metadata", artist=artist_name, album=album_name)
-    real_artist, real_album_name, cover_url, tracklist = fetch_album_metadata(
-        sp, artist_name, album_name, progress_callback=progress_callback
-    )
+    if album_ids:
+        real_artist, real_album_name, cover_url, tracklist = fetch_album_metadata_by_ids(sp, album_ids)
+    else:
+        real_artist, real_album_name, cover_url, tracklist = fetch_album_metadata(
+            sp, artist_name, album_name, progress_callback=progress_callback
+        )
+    if only_titles:
+        wanted = {_title_key(title) for title in only_titles}
+        tracklist = [t for t in tracklist if _title_key(t["title"]) in wanted] or tracklist
 
     folder_name = sanitize_filename(f"{real_artist} - {real_album_name}")
     dest_folder = os.path.join(dest_root, folder_name)
@@ -970,7 +874,7 @@ def download_album(
         failed_tracks: list[dict] = []
 
         total = len(tracklist)
-        for track in tracklist:
+        for position, track in enumerate(tracklist, start=1):
             track_num = track["track_number"]
             title = track["title"]
             safe_title = sanitize_filename(title)
@@ -980,9 +884,9 @@ def download_album(
             duration_ms = track.get("duration_ms")
             expected_duration_sec = duration_ms / 1000 if duration_ms else None
 
-            progress_callback("track_start", track_number=track_num, total=total, title=title)
+            progress_callback("track_start", position=position, track_number=track_num, total=total, title=title)
             try:
-                source = download_track_audio(real_artist, title, expected_duration_sec, file_path)
+                source = download_track_audio(track.get("artist") or real_artist, title, expected_duration_sec, file_path)
             except Exception as exc:
                 reason = f"Failed to download '{title}': {exc}"
                 failed_tracks.append({"title": title, "reason": reason})
@@ -1064,6 +968,17 @@ def download_album(
     )
 
 
+def download_queue_entry(entry: dict) -> AlbumDownloadResult:
+    """Download one sync-queue entry: only its missing tracks if it lists any,
+    otherwise the whole album."""
+    return download_album(
+        entry["artist"],
+        entry["album"],
+        album_ids=entry.get("album_ids"),
+        only_titles=entry.get("missing_titles"),
+    )
+
+
 def download_from_queue_file(queue_path: str) -> None:
     """Read a JSON sync queue (as produced by sync_missing.py) and download every album in it."""
     with open(queue_path, "r", encoding="utf-8") as f:
@@ -1073,7 +988,7 @@ def download_from_queue_file(queue_path: str) -> None:
     for entry in queue:
         print(f"\n[Info] Downloading '{entry['album']}' by '{entry['artist']}'...")
         try:
-            download_album(entry["artist"], entry["album"])
+            download_queue_entry(entry)
         except (AlbumDownloadError, SpotifyLookupError) as exc:
             # One album failing entirely (nothing found on any source, or
             # missing from Spotify/MusicBrainz both) shouldn't abort the rest

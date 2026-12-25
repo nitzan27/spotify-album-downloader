@@ -65,6 +65,9 @@ COPY --from=bgutil-build /bgutil/server/node_modules ./bgutil-server/node_module
 COPY --from=bgutil-build /bgutil/server/package.json ./bgutil-server/package.json
 RUN chmod +x docker/start.sh
 
+# The sidecar docker/start.sh runs; tells album_downloader.py it exists.
+ENV POT_PROVIDER_URL=http://127.0.0.1:4416
+
 EXPOSE 8000
 
 # Runs the bgutil PO-token server in the background (best-effort - see
