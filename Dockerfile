@@ -32,11 +32,12 @@ RUN git clone --single-branch --branch 1.3.1 --depth 1 \
     https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git .
 
 WORKDIR /bgutil/server
-# npm audit fix: the pinned release's lockfile carries known-vulnerable
-# transitive deps (form-data, path-to-regexp, ws, etc.) with non-breaking
-# fixes available - confirmed this resolves cleanly to 0 vulnerabilities
-# without needing --force (which would allow breaking major-version bumps).
-RUN npm ci && npm audit fix && npx tsc && npm prune --omit=dev
+# npm audit fix: the pinned release's lockfile carries vulnerable transitive
+# deps, and this applies the non-breaking fixes. It exits 1 whenever any
+# advisory is left that only a breaking bump would fix, so its status is
+# ignored: a newly published advisory must not block every deploy. tsc still
+# fails the build if the result is broken.
+RUN npm ci && { npm audit fix || true; } && npx tsc && npm prune --omit=dev
 
 FROM python:3.12-slim
 
