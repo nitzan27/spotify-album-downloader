@@ -78,7 +78,11 @@ export function ScanPanel({
   const albums = new Map<string, MissingAlbumResult>()
   for (const result of [...(scan.status?.results ?? []), ...(popular.status?.results ?? [])]) {
     const key = albumKey(result)
-    if (!albums.has(key) && !hiddenKeys.has(key)) albums.set(key, result)
+    if (hiddenKeys.has(key)) continue
+    // Results saved by an earlier version have no year: take it from a list that does.
+    const first = albums.get(key)
+    if (!first) albums.set(key, result)
+    else if (!first.year && result.year) albums.set(key, { ...first, year: result.year })
   }
 
   const inTab = (id: AlbumTab) => {
