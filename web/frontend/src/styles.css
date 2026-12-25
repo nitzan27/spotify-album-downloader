@@ -600,6 +600,51 @@ a.download:hover {
   margin-top: 0.2rem;
 }
 
+.hide-album,
+.hide-album:hover:not(:disabled) {
+  flex-shrink: 0;
+  align-self: center;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  background: none;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 400;
+  text-decoration: underline;
+  transform: none;
+}
+
+.hide-album:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.hidden-albums {
+  margin-top: 1rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.hidden-albums summary {
+  cursor: pointer;
+}
+
+.hidden-albums ul {
+  max-height: 15rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.hidden-albums li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
 .result-item.already-downloaded {
   opacity: 0.55;
   cursor: default;
