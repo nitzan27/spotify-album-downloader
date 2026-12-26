@@ -226,6 +226,11 @@ export async function submitJobsBatch(
  */
 export async function getJobStatus(jobId: string): Promise<JobStatusResponse> {
   const res = await fetch(`/status/${jobId}`);
+  // The host or its proxy briefly refusing is worth another try, like a
+  // dropped connection (see isNetworkError).
+  if ([429, 502, 503, 504].includes(res.status)) {
+    throw new TypeError("The site is busy. Try again in a minute.");
+  }
   return handleResponse<JobStatusResponse>(res);
 }
 

@@ -19,6 +19,9 @@ export interface TrackedJob {
 type SaveState = 'idle' | 'saving' | 'saved' | 'error'
 
 const POLL_INTERVAL_MS = 2000
+// A job waiting its turn has nothing new to say. With hundreds of rows, asking
+// about each every 2 seconds is enough to get the browser rate limited.
+const QUEUED_POLL_INTERVAL_MS = 20000
 // A DNS/network blip (e.g. the machine's connection dropping mid-batch) or a
 // dev server restart mid-poll used to surface as an instant, permanent
 // "Error: Failed to fetch" on the job row even though the job itself was
@@ -76,7 +79,8 @@ function TrackedJobRow({
         // scan does - so it's treated the same as queued/running here: just
         // keep polling and showing whatever progress text the backend sends.
         if (result.status === 'queued' || result.status === 'running' || result.status === 'rate_limited') {
-          timer = window.setTimeout(() => poll(MAX_POLL_RETRIES), POLL_INTERVAL_MS)
+          const delay = result.status === 'queued' ? QUEUED_POLL_INTERVAL_MS : POLL_INTERVAL_MS
+          timer = window.setTimeout(() => poll(MAX_POLL_RETRIES), delay)
         } else if (result.status === 'done') {
           onJobDone(job.artist, job.album)
           onJobFinished(job.id)
