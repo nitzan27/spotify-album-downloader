@@ -48,6 +48,8 @@ export interface MissingAlbumResult {
   suggested?: boolean;
   // True for one that is popular in general (see web/popular_albums.py).
   popular?: boolean;
+  // True for one from a ratings chart (see web/charts.py).
+  chart?: boolean;
 }
 
 export interface SucceededTrack {
@@ -64,7 +66,7 @@ export interface JobStatusResponse {
   status: "queued" | "running" | "done" | "error" | "rate_limited";
   progress: string;
   error: string | null;
-  results?: MissingAlbumResult[] | null; // Only for completed scan and popular jobs
+  results?: MissingAlbumResult[] | null; // Only for completed scan, popular and chart jobs
   // True while the backend may still auto-requeue this same job id (see
   // jobs.MAX_AUTO_RETRIES) - for a scan, false means a rate_limited job
   // needs an explicit "Resume scan" click; a download has no such button and
@@ -153,6 +155,27 @@ export async function startPopular(
   payload: ScanRequest,
 ): Promise<ScanJobResponse> {
   const res = await fetch("/popular", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return handleResponse<ScanJobResponse>(res);
+}
+
+export type ChartSource = "aoty" | "rym";
+
+/**
+ * POST /charts - Look for blocked albums in a ratings chart, either fetched
+ * (source and year) or pasted (text and html). Needs no Spotify login.
+ */
+export async function startChart(payload: {
+  market: string;
+  source?: ChartSource;
+  year?: number;
+  text?: string;
+  html?: string;
+}): Promise<ScanJobResponse> {
+  const res = await fetch("/charts", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

@@ -12,17 +12,18 @@ import asyncio
 import mimetypes
 import os
 from contextlib import asynccontextmanager
+from datetime import date
 from typing import Optional
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from spotipy.oauth2 import SpotifyOauthError
 
-from web import jobs, sessions
+from web import charts, jobs, sessions
 from web.downloader_adapter import process_job, remove_job_files
-from web.popular_albums import process_popular_job
+from web.popular_albums import process_chart_job, process_popular_job
 from web.scan_adapter import process_scan_job, resume_scan_job
 from web.site_access import IS_DEPLOYED, is_https, require_site_password
 from web.spotify_auth import finish_login, get_authenticated_client, start_login
@@ -39,7 +40,8 @@ _background_tasks: list[asyncio.Task] = []
 
 
 def _run_scan_queue_job(job: jobs.Job) -> None:
-    (process_popular_job if job.job_type == "popular" else process_scan_job)(job)
+    workers = {"popular": process_popular_job, "chart": process_chart_job}
+    workers.get(job.job_type, process_scan_job)(job)
 
 
 @asynccontextmanager
@@ -335,6 +337,30 @@ def start_popular(payload: ScanRequest):
     return {"job_id": job.id}
 
 
+class ChartRequest(ScanRequest):
+    source: str = ""
+    year: int = 0
+    # A pasted chart: its plain text, and the HTML the clipboard had with it.
+    text: str = Field("", max_length=500_000)
+    html: str = Field("", max_length=4_000_000)
+
+
+@router.post("/charts")
+def start_chart(payload: ChartRequest):
+    market = _parse_market(payload)
+    if payload.text.strip() or payload.html:
+        albums = charts.parse_chart(payload.text, payload.html)
+        if not albums:
+            raise HTTPException(
+                status_code=400,
+                detail='No albums found in that. Copy the whole chart page, or write one "Artist - Album" per line.',
+            )
+        return {"job_id": jobs.create_chart_job(market, albums=albums).id}
+    if payload.source not in charts.SOURCES or not 1900 <= payload.year <= date.today().year:
+        raise HTTPException(status_code=400, detail="Choose a chart and a year.")
+    return {"job_id": jobs.create_chart_job(market, payload.source, payload.year).id}
+
+
 @router.post("/scan/{job_id}/resume")
 def resume_scan(request: Request, job_id: str):
     session = _get_session(request)
@@ -412,7 +438,7 @@ def job_status(request: Request, job_id: str):
         "status": job.status,
         "progress": job.progress,
         "error": job.error,
-        "results": job.results,  # a popular job's; None for a download
+        "results": job.results,  # a popular or chart job's; None for a download
         "will_auto_retry": will_auto_retry,
         "succeeded_tracks": job.succeeded_tracks,
         "failed_tracks": job.failed_tracks,

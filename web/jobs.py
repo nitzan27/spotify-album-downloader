@@ -55,7 +55,7 @@ MAX_AUTO_RETRY_DELAY_SECONDS = 300
 @dataclass
 class Job:
     id: str
-    job_type: str  # "download" | "scan" | "popular"
+    job_type: str  # "download" | "scan" | "popular" | "chart"
     status: str = "queued"  # queued -> running -> done | error | rate_limited (scan only)
     progress: str = ""
     error: Optional[str] = None
@@ -85,6 +85,11 @@ class Job:
     # (partial success) to render a dedicated banner instead of relying on
     # a friend to notice the phrase inside one track's failure reason text.
     cookies_stale: bool = False
+
+    # chart jobs: a pasted list, or else which chart to fetch
+    chart_source: Optional[str] = None
+    chart_year: Optional[int] = None
+    chart_albums: Optional[list[tuple[str, str]]] = None
 
     # scan and popular (a popular job has no session: it reads nobody's library)
     session_id: Optional[str] = None
@@ -157,6 +162,26 @@ def create_popular_job(market: str) -> Job:
     """Shares the scan queue, so it never competes with a scan for Spotify's
     rate limit."""
     job = Job(id=str(uuid.uuid4()), job_type="popular", market=market, progress="Waiting for a running scan to finish...")
+    JOBS[job.id] = job
+    _scan_queue.put_nowait(job.id)
+    return job
+
+
+def create_chart_job(
+    market: str,
+    source: Optional[str] = None,
+    year: Optional[int] = None,
+    albums: Optional[list[tuple[str, str]]] = None,
+) -> Job:
+    job = Job(
+        id=str(uuid.uuid4()),
+        job_type="chart",
+        market=market,
+        chart_source=source,
+        chart_year=year,
+        chart_albums=albums,
+        progress="Waiting for a running search to finish...",
+    )
     JOBS[job.id] = job
     _scan_queue.put_nowait(job.id)
     return job

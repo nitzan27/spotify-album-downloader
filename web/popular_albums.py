@@ -2,8 +2,8 @@
 
 The other two lists start from one friend's library. This one starts from what
 people listen to in general: ListenBrainz's sitewide statistics, which are free
-and need no key. (Rate Your Music forbids automated access, and Album of the
-Year has no API.) Each album is found on Spotify and kept if it is blocked.
+and need no key, or a year's ratings chart (see web/charts.py). Each album is
+found on Spotify and kept if it is blocked.
 
 Nothing here is private, so it needs no Spotify login, and everything looked up
 goes into the shared web/catalog_cache.py.
@@ -17,7 +17,7 @@ import requests
 from album_downloader import MUSICBRAINZ_USER_AGENT, get_spotify_client
 from sync_missing import ALBUMS_BATCH_SIZE, REQUEST_PAUSE_SECONDS, _album_meta, _chunked
 from track_matching import pick_album
-from web import artist_suggestions, catalog_cache
+from web import artist_suggestions, catalog_cache, charts
 from web.jobs import Job
 from web.scan_adapter import SPOTIFY_FAILURES, build_sync_queue, check_batch, drop_available_editions
 
@@ -89,17 +89,36 @@ def _find_on_spotify(sp, artist: str, album: str, market: str) -> dict | None:
 
 
 def process_popular_job(job: Job) -> None:
-    """Sets job.results to the blocked albums, most popular first.
-
-    If Spotify stops answering partway, delivers what was found so far: all of
-    it is cached, so trying again later continues from there.
-    """
+    """Sets job.results to the blocked albums, most popular first."""
     job.progress = "Getting the popular albums from ListenBrainz..."
     try:
         popular = fetch_popular()
     except (requests.RequestException, ValueError, KeyError) as exc:
         raise RuntimeError("Couldn't get the popular albums from ListenBrainz. Try again later.") from exc
+    queue, summary = _find_blocked(job, popular, "popular album")
+    job.results = [{**entry, "popular": True} for entry in queue]
+    job.progress = summary
 
+
+def process_chart_job(job: Job) -> None:
+    """Sets job.results to the blocked albums of a ratings chart, best first.
+    The chart was either pasted in (job.chart_albums) or is fetched now."""
+    albums, name = job.chart_albums, "Your pasted list"
+    if albums is None:
+        name = f"{charts.SOURCES[job.chart_source]['name']} {job.chart_year}"
+        job.progress = f"Getting the {name} chart..."
+        albums = charts.fetch_chart(job.chart_source, job.chart_year)
+    queue, summary = _find_blocked(job, albums, "album")
+    job.results = [{**entry, "chart": True} for entry in queue]
+    job.progress = f"{name}: {summary}"
+
+
+def _find_blocked(job: Job, popular: list[tuple[str, str]], noun: str) -> tuple[list[dict], str]:
+    """The blocked ones among `popular`, in the same order, and a summary line.
+
+    If Spotify stops answering partway, delivers what was found so far: all of
+    it is cached, so trying again later continues from there.
+    """
     # App-only client on purpose, see scan_adapter._suggest_albums().
     sp = get_spotify_client()
     catalog_market = artist_suggestions.catalog_market(job.market)
@@ -111,7 +130,7 @@ def process_popular_job(job: Job) -> None:
 
     try:
         for batch in _chunked(popular, ALBUMS_BATCH_SIZE):
-            job.progress = f"Checking popular albums ({checked}/{len(popular)}), {len(blocked)} blocked so far..."
+            job.progress = f"Checking {noun}s ({checked}/{len(popular)}), {len(blocked)} blocked so far..."
             found = {}
             for artist, name in batch:
                 album = _find_on_spotify(sp, artist, name, catalog_market)
@@ -135,5 +154,4 @@ def process_popular_job(job: Job) -> None:
     job.progress = f"Making sure {len(blocked)} album(s) aren't available under another edition..."
     blocked = drop_available_editions(sp, albums, blocked, job.market, catalog_market)
     queue = build_sync_queue({"albums_meta": albums}, locked, blocked)
-    job.results = [{**entry, "popular": True} for entry in queue]
-    job.progress = f"{checked} popular album(s) checked: {len(job.results)} blocked.{summary}"
+    return queue, f"{checked} {noun}(s) checked: {len(queue)} blocked.{summary}"
