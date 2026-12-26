@@ -922,3 +922,15 @@ a.download:hover {
 .chart-paste a {
   color: var(--green);
 }
+
+.tab-content p a {
+  color: var(--green);
+}
+
+.tab-content a.bookmarklet {
+  display: inline-block;
+  padding: 0.15rem 0.6rem;
+  border: 1px dashed var(--green);
+  border-radius: 500px;
+  cursor: grab;
+}
