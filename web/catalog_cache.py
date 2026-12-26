@@ -76,7 +76,38 @@ def _connect() -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS charts (
+            source TEXT NOT NULL,
+            year INTEGER NOT NULL,
+            checked_at TEXT NOT NULL,
+            albums TEXT NOT NULL,
+            PRIMARY KEY (source, year)
+        )
+        """
+    )
     return conn
+
+
+def get_chart(source: str, year: int, ttl_days: int) -> Optional[list[tuple[str, str]]]:
+    """A cached ratings chart as (artist, album) pairs, or None if it isn't
+    cached or is older than `ttl_days`."""
+    cutoff = (date.today() - timedelta(days=ttl_days)).isoformat()
+    with closing(_connect()) as conn, conn:
+        row = conn.execute(
+            "SELECT albums FROM charts WHERE source = ? AND year = ? AND checked_at >= ?",
+            [source, year, cutoff],
+        ).fetchone()
+    return [tuple(pair) for pair in json.loads(row[0])] if row else None
+
+
+def set_chart(source: str, year: int, albums: list[tuple[str, str]]) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO charts (source, year, checked_at, albums) VALUES (?, ?, ?, ?)",
+            [source, year, date.today().isoformat(), json.dumps(albums)],
+        )
 
 
 def get_album_match(artist: str, album: str, market: str) -> Optional[dict]:

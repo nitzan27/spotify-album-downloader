@@ -8,10 +8,11 @@ import { albumKey, useHiddenAlbums } from '../hiddenAlbums'
 import { readList, saveList } from '../savedList'
 import { useJobStatus } from '../useJobStatus'
 import { AlbumRow } from './AlbumRow'
+import { ChartControls } from './ChartControls'
 import { JobStatusView } from './JobStatusView'
 import type { TrackedJob } from './DownloadsPanel'
 
-type AlbumTab = 'library' | 'artists' | 'popular'
+type AlbumTab = 'library' | 'artists' | 'popular' | 'chart'
 type Tab = AlbumTab | 'hidden'
 
 const TABS: { id: Tab; title: string; hint: string }[] = [
@@ -30,11 +31,16 @@ const TABS: { id: Tab; title: string; hint: string }[] = [
     title: 'Popular',
     hint: 'Blocked albums that people everywhere listen to most: this year, last year and of all time, according to ListenBrainz.',
   },
+  {
+    id: 'chart',
+    title: 'Top rated',
+    hint: "Blocked albums from the users' rating charts of Album of the Year and Rate Your Music, best rated first.",
+  },
   { id: 'hidden', title: 'Hidden', hint: "Albums you chose to hide. They don't show up in any list." },
 ]
 
 const tabOf = (result: MissingAlbumResult): AlbumTab =>
-  result.popular ? 'popular' : result.suggested ? 'artists' : 'library'
+  result.chart ? 'chart' : result.popular ? 'popular' : result.suggested ? 'artists' : 'library'
 
 interface Props {
   loggedIn: boolean
@@ -63,6 +69,7 @@ export function ScanPanel({
   const [market, setMarket] = useState('IL')
   const scan = useJobStatus('scan')
   const popular = useJobStatus('popular')
+  const chart = useJobStatus('chart')
   const [query, setQuery] = useState('')
   const [year, setYear] = useState('all')
   const [scanJobId, setScanJobId] = useState<string | null>(null)
@@ -76,7 +83,9 @@ export function ScanPanel({
   // Every list together, each album once, so an album that appears in two tabs
   // is selected, hidden and downloaded as one.
   const albums = new Map<string, MissingAlbumResult>()
-  for (const result of [...(scan.status?.results ?? []), ...(popular.status?.results ?? [])]) {
+  // These two are whole lists of their own, listed in their own order.
+  const ranked = { popular: popular.status?.results, chart: chart.status?.results }
+  for (const result of [...(scan.status?.results ?? []), ...(ranked.popular ?? []), ...(ranked.chart ?? [])]) {
     const key = albumKey(result)
     if (hiddenKeys.has(key)) continue
     // Results saved by an earlier version have no year: take it from a list that does.
@@ -87,10 +96,10 @@ export function ScanPanel({
 
   const inTab = (id: AlbumTab) => {
     const own = [...albums.values()].filter((result) => tabOf(result) === id)
-    // Popular lists everything popular, including what a scan also found, and
-    // keeps the order the results arrive in: most popular first.
-    if (id === 'popular') {
-      const keys = new Set([...(popular.status?.results ?? []), ...own].map(albumKey))
+    // Popular and Top rated list everything in them, including what a scan also
+    // found, and keep the order the results arrive in: best first.
+    if (id === 'popular' || id === 'chart') {
+      const keys = new Set([...(ranked[id] ?? []), ...own].map(albumKey))
       return [...keys].flatMap((key) => albums.get(key) ?? [])
     }
     return own.sort((a, b) => a.artist.localeCompare(b.artist) || a.album.localeCompare(b.album))
@@ -312,14 +321,15 @@ export function ScanPanel({
 
   const popularControls = controls(popular, 'Find popular blocked albums', () => popular.start(() => startPopular({ market })), true)
 
+  /** Whether there is a list to show in a tab yet. */
+  const isLoaded = (id: AlbumTab) =>
+    // A scan's albums can also be popular, but that isn't the popular search.
+    id === 'popular' || id === 'chart' ? Boolean(ranked[id]) || inTab(id).length > 0 : Boolean(scan.status?.results)
+
   const countOf = (id: Tab) => {
     if (id === 'hidden') return hidden.length
-    // A scan's albums can also be popular, but that isn't the popular search.
-    const loaded = id === 'popular' ? popular.status?.results || inTab(id).length > 0 : scan.status?.results
-    return loaded ? visibleIn(id).length : null
+    return isLoaded(id) ? visibleIn(id).length : null
   }
-
-  const listLoaded = tab === 'popular' ? popular.status?.results || inTab('popular').length > 0 : scan.status?.results
 
   return (
     <div className="card">
@@ -381,8 +391,14 @@ export function ScanPanel({
           </>
         ) : (
           <>
-            {tab === 'popular' ? popularControls : scanControls}
-            {listLoaded && albumList(tab)}
+            {tab === 'popular' ? (
+              popularControls
+            ) : tab === 'chart' ? (
+              <ChartControls market={market} job={chart} />
+            ) : (
+              scanControls
+            )}
+            {isLoaded(tab) && albumList(tab)}
           </>
         )}
       </div>

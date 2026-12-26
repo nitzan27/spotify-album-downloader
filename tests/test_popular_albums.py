@@ -98,6 +98,13 @@ class PopularTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Spotify"):
             self.run_job(FakeSpotify(fail_after=0), [("Lorde", "Virgin")])
 
+    def test_a_pasted_chart_keeps_its_blocked_albums(self):
+        job = SimpleNamespace(market="IL", progress="", results=None, chart_albums=[("Lorde", "Virgin"), ("X", "Kid A")])
+        with mock.patch.object(popular_albums, "get_spotify_client", return_value=FakeSpotify(blocked={"Virgin"})):
+            popular_albums.process_chart_job(job)
+        self.assertEqual([(r["album"], r["chart"]) for r in job.results], [("Virgin", True)])
+        self.assertIn("2 album(s) checked: 1 blocked", job.progress)
+
     def test_charts_are_mixed_and_no_artist_fills_them(self):
         charts = {
             "all_time": [("Radiohead", "Kid A"), ("Lorde", "Virgin")],

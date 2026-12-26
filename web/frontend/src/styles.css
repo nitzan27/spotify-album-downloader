@@ -887,3 +887,38 @@ a.download:hover {
   color: var(--text);
   transform: none;
 }
+
+.chart-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  justify-content: center;
+}
+
+.chart-picker select {
+  width: auto;
+}
+
+.chart-paste summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.chart-paste textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  margin-bottom: 0.5rem;
+  padding: 0.6rem 0.8rem;
+  background: var(--elevated);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+.chart-paste a {
+  color: var(--green);
+}
