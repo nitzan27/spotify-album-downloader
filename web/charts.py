@@ -57,8 +57,12 @@ class _Links(HTMLParser):
         super().__init__()
         self.links: list[tuple[str, str]] = []
         self._href, self._text = None, []
+        # Album of the Year also names each row's album in a <meta> tag.
+        self.names: list[str] = []
 
     def handle_starttag(self, tag, attrs):
+        if tag == "meta" and dict(attrs).get("itemprop") == "name":
+            self.names.append(dict(attrs).get("content") or "")
         if tag == "a":
             self._href, self._text = dict(attrs).get("href") or "", []
 
@@ -88,6 +92,9 @@ def _from_html(html: str) -> list[tuple[str, str]]:
         elif title and _RYM_ARTIST.search(href):  # the first artist after a title
             albums.append((text, title))
             title = None
+    if not albums:
+        pairs = (_DASH.split(name, maxsplit=1) for name in parser.names)
+        albums = [(pair[0], pair[1]) for pair in pairs if len(pair) == 2]
     return albums
 
 

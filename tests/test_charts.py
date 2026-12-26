@@ -32,6 +32,10 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(charts.parse_chart(html=AOTY), [("Lorde", "Virgin"), ("Massive Attack", "Mezzanine")])
         self.assertEqual(charts.parse_chart(html=RYM), [("Radiohead", "Kid A"), ("A", "Some Tape")])
 
+    def test_names_in_meta_tags_are_the_fallback(self):
+        html = '<div class="albumListRow"><meta itemprop="name" content="Lorde - Virgin"></div>'
+        self.assertEqual(charts.parse_chart(html=html), [("Lorde", "Virgin")])
+
     def test_a_copied_chart_as_plain_text_takes_only_the_numbered_lines(self):
         text = "Highest Rated - 2026\n1. Lorde - Virgin\nJune 27 - 2025\nUSER SCORE\n2. Jay-Z - 4:44\n"
         self.assertEqual(charts.parse_chart(text), [("Lorde", "Virgin"), ("Jay-Z", "4:44")])

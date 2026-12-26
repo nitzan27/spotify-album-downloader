@@ -56,10 +56,10 @@ export function ChartControls({ market, job }: Props) {
         </button>
       </div>
 
-      <details className="chart-paste">
+      <details className="chart-paste" open>
         <summary>Paste a chart instead</summary>
         <p className="muted">
-          For when a site won't let us read it. Open{' '}
+          Both sites currently block the automatic search, so this is the way that works: open{' '}
           <a href={SOURCES[source].url(year)} target="_blank" rel="noreferrer">
             the {year} chart on {SOURCES[source].name}
           </a>
