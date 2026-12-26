@@ -37,6 +37,16 @@ function AddIcon() {
   )
 }
 
+// The same shape as AddIcon, in red.
+function RemoveIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" xmlns="http://www.w3.org/2000/svg">
+      <circle cx="8" cy="8" r="7.25" strokeWidth="1.5" />
+      <path d="M4.75 8H11.25" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 interface Props {
   result: MissingAlbumResult
   state: 'available' | 'downloading' | 'downloaded' | 'already downloaded'
@@ -86,7 +96,7 @@ export function AlbumRow({ result, state, selected, onToggle, onHide }: Props) {
       </span>
       <button
         type="button"
-        className="hide-album"
+        className="remove-album"
         title="Never show this album again"
         aria-label={`Never show ${result.artist} - ${result.album} again`}
         onClick={(event) => {
@@ -94,7 +104,7 @@ export function AlbumRow({ result, state, selected, onToggle, onHide }: Props) {
           onHide()
         }}
       >
-        Hide
+        <RemoveIcon />
       </button>
     </div>
   )
