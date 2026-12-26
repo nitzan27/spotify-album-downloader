@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { ChangeEvent } from 'react'
-import { resumeScan, startPopular, startScan, submitJobsBatch } from '../api'
+import { resumeScan, startChart, startPopular, startScan, submitJobsBatch } from '../api'
 import type { MissingAlbumResult } from '../api'
 import { albumFolderName } from '../downloadFolder'
 import { COUNTRY_CODES } from '../countryCodes'
+import { takeSentChart } from '../chartBookmarklet'
 import { albumKey, useHiddenAlbums } from '../hiddenAlbums'
 import { readList, saveList } from '../savedList'
 import { useJobStatus } from '../useJobStatus'
@@ -140,6 +141,20 @@ export function ScanPanel({
     const keys = new Set(results.map(albumKey))
     setSelected((prev) => new Set([...prev].filter((key) => !keys.has(key))))
   }
+
+  // A chart sent by the bookmarks-bar button, on arrival or while the page is open.
+  useEffect(() => {
+    const searchSentChart = () => {
+      const html = takeSentChart()
+      if (!html) return
+      setTab('chart')
+      chart.start(() => startChart({ market, html }))
+    }
+    searchSentChart()
+    window.addEventListener('hashchange', searchSentChart)
+    return () => window.removeEventListener('hashchange', searchSentChart)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [market])
 
   // Without this, an album that failed to download would come back selected.
   useEffect(() => {

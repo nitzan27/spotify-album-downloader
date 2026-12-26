@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { ClipboardEvent } from 'react'
 import { startChart } from '../api'
+import { chartBookmarklet } from '../chartBookmarklet'
 import type { ChartSource } from '../api'
 import type { useJobStatus } from '../useJobStatus'
 import { JobStatusView } from './JobStatusView'
@@ -56,10 +57,28 @@ export function ChartControls({ market, job }: Props) {
         </button>
       </div>
 
-      <details className="chart-paste" open>
+      <p className="muted">
+        Both sites block the automatic search. One click works instead: drag this button to your bookmarks bar once
+        (Ctrl+Shift+B shows the bar),{' '}
+        {/* Set through the DOM: React refuses javascript: links. */}
+        <a
+          className="bookmarklet"
+          ref={(link) => link?.setAttribute('href', chartBookmarklet(window.location.origin))}
+          onClick={(event) => event.preventDefault()}
+        >
+          Send chart to Fuck Clairo
+        </a>
+        . Then open{' '}
+        <a href={SOURCES[source].url(year)} target="_blank" rel="noreferrer">
+          the {year} chart on {SOURCES[source].name}
+        </a>{' '}
+        and click it there.
+      </p>
+
+      <details className="chart-paste">
         <summary>Paste a chart instead</summary>
         <p className="muted">
-          Both sites currently block the automatic search, so this is the way that works: open{' '}
+          Open{' '}
           <a href={SOURCES[source].url(year)} target="_blank" rel="noreferrer">
             the {year} chart on {SOURCES[source].name}
           </a>
